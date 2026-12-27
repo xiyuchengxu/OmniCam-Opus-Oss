@@ -1,50 +1,61 @@
-# OmniCam Opus
+# OmniCam Hydrogen
 
-Find X9 Ultra（PMA110）的 KernelSU 模块与设置应用：理光 GR、POP、X10 滤镜与调色盘、大师色彩、自然模式、哈苏超清、移轴模式、柔光（弱 = HDF、中 = 1/4 黑柔、强 = 白柔）、XPAN 显影实况、XPan 取景净化、专业视频 OpenGate（0.6x / 1x / 3x 全幅读出，SDR / HDR / O-Log2）。LSPosed 钩子加原生库在相机进程里工作，模块文件通过 KSU 绑定覆盖 `/odm` 配置。当前发布的身份以 `module/module.prop` 为准；本地 Git 检查点标签与 Android 安装包版本是不同的标记。
+为 **realme GT8 Pro（RMX5200 / lafa）** 制作的原厂相机增强模块。项目从 [OmniCam Muse](https://github.com/benbaobaoshigemi/OmniCam-Muse) 移植起步，后续参考 [OmniCam Opus](https://github.com/benbaobaoshigemi/OmniCam-Opus-Oss) 的实现。1.4.2 由 KernelSU 模块和 LSPosed 设置应用组成，验证基线为原厂相机 7.006.424。
 
-## 目录
+## 功能
 
-滤镜与水印业务结构见 [FILTER_WATERMARK.md](docs/FILTER_WATERMARK.md)。
+### 拍摄模式
 
-| 路径 | 内容 |
-|---|---|
-| `app/` | 设置应用与钩子：Java（`hook/*`）、Kotlin（`ui/*`）、C++（`cpp/*`，大师色彩引擎 `master_*`） |
-| `module/` | KSU 模块：脚本、`system/odm/` 配置与库、`payload/` 应用侧资源 |
-| `stock/` | 模块里厂商文件的原件（`originals/`）、补丁（`diffs/`）与清单（来源、哈希），`tools/stock_diff.py` 由原件重建成品，见 [STOCK.md](docs/STOCK.md) |
-| `tools/` | 生成与离线测试：`mastercolor/`（大师色彩）、`softlight/`（柔光权重表）、`symbols/`（混淆符号特征）、`opengate/`（OpenGate 调校、菜单与 UI layer）、`basictone_router/`（X9/X10 BasicTone 路由库源码）、`stock_diff.py`、`patch_25mp.py`、`bake_master_luts.py`、`offline_tests/` |
-| `tools/refs.py` | 仓库外参考资料的位置（`MUSE_REFS` 可改根目录） |
-| `docs/` | `MODULE.md` 各功能的原理与涉及文件、`DEV_NOTES.md` 设备操作与排查、`STOCK.md` 厂商文件与差分 |
+- **POP 复古**：九档滤镜，支持 SDR 风格和 Ultra HDR、前后摄、0.6× 鱼眼、快捷焦段、基础色彩调节，以及光线合适时的 25MP 拍摄。
+- **POP 实况与即影相框**：支持 4:3、1:1、16:9 和宽幅实况。即影相框跟随相机的「照片水印」，可扩展到全 POP 滤镜，覆盖静态照片、实况封面和播放画面。
+- **XPAN 宽幅**：支持焦段拓展、真 50MP 拍摄条件调节、XPAN 水印隔离，以及取景框遮罩和显影动画设置。显影实况保存为带显影视频的 JPEG。
+- **哈苏超清**：补齐滤镜、调色盘与柔光入口，提供焦段拓展、真 50MP 拍摄条件调节、4K 实况封面和实况色彩设置。1.8× 关闭实况时可用真 50MP 采集后裁切；切入模式时清理上一模式残留的左下角控件。
+- **理光 GR 与移轴**：补充 GR 快门声、长曝光提示和水印支持，适配移轴预览和成片方向。
 
-大师色彩引擎（`app/src/main/cpp/master_*`、`style_*`）把一帧的 LMT 烘成 64³ 表，分三段：场景前级（镜头 Adobe Standard 标定，`master_core.cpp`）→ 风格插件 → 输出级（显示色经大师 HDR 模型反推成 LMT 码）。风格是编译进包的插件（`master_style.h` 写明合同，`master_styles.cpp` 登记）：输入是 ProPhoto D50 的场景线性光、帧元数据（色温、CCM、镜头、路径）和风格自己的设置，输出是 P3 显示线性 [0, 1]。HNCS、Lumix、胶片、Canon、Darktable、固件移植（Leica M9 / M240 / M10-R、X100VI）、基础各是一个插件，另有“原厂表”插件直接提供 X7U / X8U 的整张表。
-风格设置是 `名字 → 数值` 的键值，宿主不解释：相机用 `MCOLKEYA` 编码写入成片设置记录 `files/jiege/mastercolor/selections-v2` 与预览的 `key.bin`，插件自己读取、限幅、补默认值；某项缺失就是该风格的默认。缩略图、HybridRaw 和主图按同一拍摄时间戳取当时生效的设置，同一次开机内重启相机仍可读取。
+### 照片与视频
 
-大师成片的配置记录保存拍摄时所选引擎的原始选项、公共设置和本次渲染参数。JPG 使用 XMP 的 `urn:omnicam:1` 命名空间下的 `Preset` 属性（Base64），HEIC 使用顶层 `free` 的填充区（`OmniCam`、两字节大端长度、配置）。只使用原有空间，容量不足时保留原片。
+- **25MP 成片**：配合相机的「超清优先」和适用焦段，调节 ISO、快门以及运动和 HDR 场景限制。
+- **取景与焦段**：普通照片支持主摄、长焦满画幅和实况视野拓展，以及取景框亮度优化。
+- **拍照自然化**：可关闭 AI 细节、局部反差、落日特调和 AI 超清望远；在适用的长焦拍照链路中可减轻局部对比度和进一步柔化。
+- **快速滤镜与 X10 滤镜**：在原厂滤镜面板加入自定义 look、X10 清透和琥珀，支持手势打开及原厂预览与成片。
+- **物理柔光（实验性）**：弱、中、强三挡可切换为 HDF、1/4 黑柔和白柔模拟。
+- **4K / 60fps 视频滤镜**：普通视频在 4K、60fps 下可保留滤镜。
 
-配置格式 2 以版本字节、两字节小端原始设置长度开头。原始设置首字节为当前引擎编号，其余按 Opus 3.6.0 的 `MasterPresetSettings.encode` 顺序逐项保存整数原值（ZigZag 后用无符号 LEB128 编码）。LOG 保存所选系列、级别、当前曲线和该曲线的 LUT 选择。随后是风格名长度、风格名、色调与色彩百分比及 `encodePreset` 中定义的渲染参数。自定义 LUT 保存所选资源的编号。
-每个风格在 Java 侧有一个自述类（`settings/MasterStyle` 的子类，`MasterStyles` 登记）：显示名与说明、持久化的风格序号、选项卡（照片风格、胶片与成片方式……）、参数（设置名、范围、默认、单位）和“当前选择对应哪个 look id”。大师色彩页和相机里的钩子只读这份自述：页面按它画选项卡与滑杆，钩子按它算 look id、收集参数。新增风格 = 一个 `style_*.cpp` 加一个自述类，各登记一行。`exposure` 每个渲染插件都认，其余设置名（`gamma`、`contrast`、`hue`、`black`、`white`、`toe`、`shoulder`）由各自的自述类声明；胶片清单另见 `tools/mastercolor/catalog.json`（资源构建用），`check_catalog.py` 核对两者一致。胶片 look 由 `tools/mastercolor/fotufilm_looks.py` 预烘：fotufilm 色彩引擎（工作区 `实验\fotufilm色彩引擎`，路径走 `refs.py`）逐点算出 65³ 格点，每个胶片一个文件（负片另有“数字参考”一份）。
+### 相册与水印
 
-大师色彩的“曝光补偿”有两种：偏移量（加减固定 EV；“基准模式”开启时抵消相机自己的 EV，偏移量 +1 EV、相机 -0.3 EV 则引擎提亮 1.3 EV，相机降 EV 保高光、成片亮度仍在基准上；相机 EV 取自预览结果的 `CONTROL_AE_EXPOSURE_COMPENSATION`）和对齐（把所选 look 对到原厂大师模式（LMTLut3）的曝光）：中灰、中间调（中灰下 3 档到上 1 档的平均明度）、高光（上 1 档到传感器削顶点）、白点（90% 漫反射白）。对齐量是加在曝光补偿上的 EV 偏移，由 `tools/mastercolor/align_table.py` 生成 `MasterAlignTable.java`（中性灰阶，偏移与色温无关）；look 达不到原厂值时（胶片的高光与白点）不提供该项。
+- **水印机型与 EXIF 机型**：分别开关，支持自定义机型预设。
+- **相册水印**：解锁哈苏、LUMO 和理光水印系列，支持批量添加或去除水印。
+- **相册滤镜与调色盘**：扩展相册滤镜列表，使用系统调色盘重新编辑。
+- **拍摄位置**：点击照片详情里的地址，在地图应用中打开。
+
+### 操控与维护
+
+- **快门声**：现代、复古、XPAN 和 GR 四种音效，支持试听、独立音量、静音和震动模式下播放，以及不打断媒体音。
+- **按模式记忆**：闪光灯和实况开关可按拍摄模式分别保存。
+- **模块管理**：检查 KernelSU、LSPosed 和注入状态，重启相机或相册，采集日志和诊断信息。
+
+## 安装
+
+1. 从 [1.4.2 发布页](https://github.com/Zekuku/OmniCam-Opus-Oss/releases/tag/v1.4.2) 下载 APK 和 ZIP。在已安装 KernelSU 和 LSPosed 的 GT8 Pro 上，用 KernelSU 刷入 `OmniCam-1.4.2.zip`，重启手机。
+2. 安装 `OmniCam-1.4.2.apk`，在 LSPosed 中启用 OmniCam Hydrogen，并勾选系统框架、相机和相册。
+3. 强制停止原厂相机后重新打开。模块设置在桌面的 OmniCam Hydrogen 里。
 
 ## 构建
 
-环境：Windows、JDK 17、Android SDK 37、NDK 29.0.14206865、CMake 3.22.1、Python（含 numpy、pycryptodome）、Git for Windows。`local.properties` 写 `sdk.dir=…`（已忽略）。
+使用 Linux 或 WSL。准备 Python 3、JDK 17、Android SDK Platform 37、NDK 29.0.14206865 和 CMake 3.22.1。将 `ANDROID_HOME` 指向 SDK 目录，并确保 `JAVA_HOME` 指向 JDK。
 
-```powershell
-$env:OMNICAM_PYTHON = 'python'
-.\build.ps1
+以下命令适用于拥有完整构建输入的工作树。APK 中的即影相框与模块 ZIP 共用 `module/lafa_look/payload/pld_watermark/`；完整模块还需要同一目录树下的相机配置、LUT、滤镜资源和厂商库。
+
+```bash
+mkdir -p dist/OmniCam-1.4.2
+(cd lafa-port && ./gradlew :app:assembleDebug)
+cp lafa-port/app/build/outputs/apk/debug/app-debug.apk dist/OmniCam-1.4.2/OmniCam-1.4.2.apk
+python3 tools/pack_module.py --output dist/OmniCam-1.4.2/OmniCam-1.4.2.zip
+(cd dist/OmniCam-1.4.2 && sha256sum OmniCam-1.4.2.apk OmniCam-1.4.2.zip > SHA256SUMS.txt)
 ```
 
-`build.ps1` 是模块发布入口，使用原 Gradle 签名配置，在独立暂存目录生成并核对本轮安装包和模块助手，再装入仓库明确声明的模块载荷。输出位置由脚本打印；不修改模块载荷源文件，不使用其他构建遗留的 APK 或助手。普通 Gradle 构建只生成应用；设置输出路径可使用内部属性 `omnicamAppBuildDirectory`。
+Gradle 会用本机的调试密钥签名。自行构建的 APK 可能使用不同签名，签名不同的 APK 无法直接覆盖安装。
 
-离线检查手动运行，普通应用构建和发布都不自动执行：
+## 上游与许可证
 
-```powershell
-.\tools\offline_tests\run.ps1            # JVM 和原生夹具
-.\tools\offline_tests\run.ps1 -JvmOnly   # 仅 JVM 夹具
-```
-
-JVM 检查采用 Gradle 离线解析的生产类和本地缓存依赖；原生夹具使用本机 MSVC。均不连接手机。
-
-## 发布与版本
-
-发布版本与 Android 内部版本号只在 `module/module.prop` 声明；Gradle 读取同一份。已有 `3.8.1` 是 Git 检查点标签，不能当作安装包版本号；当前安装包声明仍是 `Opus 3.8.0`／537。
+衍生代码沿用 [GPL-3.0](lafa-port/LICENSE)。保留上游署名和许可，第三方来源见 [NOTICE](lafa-port/NOTICE.md)；ROM 资源和厂商库的分发权由各自的授权决定。

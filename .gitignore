@@ -1,23 +1,9 @@
-# build outputs and local state
-/.gradle/
-/.kotlin/
-/app/build/
-/app/.cxx/
-/build/
-/local.properties
-*.apk
-*.zip
-*.idsig
+/dist/
+.gradle/
+.kotlin/
+.cxx/
+build/
+local.properties
 *.keystore
-
-# python caches
+*.jks
 __pycache__/
-*.pyc
-
-# built straight into the module payload by CMake
-/module/payload/monopan/monopan_helper
-/module/payload/master_color/film_cache/
-
-# staged into system/odm at boot by post-fs-data.sh
-/module/system/odm/etc/camera/CameraHWConfiguration.config
-/module/system/odm/lib64/camera.oemlayer.uilayer.so
