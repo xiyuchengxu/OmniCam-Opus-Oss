@@ -1,3 +1,5 @@
+(增加了大师模式，嗯对)
+(jpgmax和rawmax不可用)
 # OmniCam Hydrogen
 
 为 **realme GT8 Pro（RMX5200 / lafa）** 制作的原厂相机增强模块。项目从 [OmniCam Muse](https://github.com/benbaobaoshigemi/OmniCam-Muse) 移植起步，后续参考 [OmniCam Opus](https://github.com/benbaobaoshigemi/OmniCam-Opus-Oss) 的实现。1.4.2 由 KernelSU 模块和 LSPosed 设置应用组成，验证基线为原厂相机 7.006.424。
