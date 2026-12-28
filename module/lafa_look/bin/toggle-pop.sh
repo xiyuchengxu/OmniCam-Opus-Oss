@@ -33,6 +33,17 @@ BASIC=/odm/etc/camera/basictone
 FLUT=/odm/etc/camera/filters_lut
 
 # 与 pop_on.sh / pop_off.sh / 守护进程共用 lifecycle.sh 的同一把模块锁。
+# POP 在本脚本内写完最后的 enable 标记。仍持有锁时通知大师模式核验配置，
+# 即使失败也保留原 POP 退出码。status 路径始终只读。
+reconcile_master_on_exit() {
+  local result=$?
+  trap - EXIT
+  if [ -f "$MODDIR/config/master_m1" ] && [ -f "$MODDIR/bin/master_m1.sh" ]; then
+    sh "$MODDIR/bin/master_m1.sh" reconcile --locked >/dev/null 2>&1
+  fi
+  exit "$result"
+}
+
 lock_or_exit() {
   if [ ! -f "$MODDIR/bin/lifecycle.sh" ]; then
     echo "lifecycle.sh missing" >&2
@@ -48,6 +59,7 @@ lock_or_exit() {
     echo "module stopped (config/daemon_stop)" >&2
     exit 1
   fi
+  trap reconcile_master_on_exit EXIT
 }
 
 case "${1:-status}" in

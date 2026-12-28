@@ -36,6 +36,10 @@ public final class Settings {
         return preferences().getInt(key, ModuleSettings.defaultInt(key));
     }
 
+    public static synchronized long masterGeneration() {
+        return preferences().getLong(ModuleSettings.GT8_MASTER_M1_GENERATION, 0L);
+    }
+
     public static synchronized String getString(String key) {
         return preferences().getString(key, ModuleSettings.defaultString(key));
     }

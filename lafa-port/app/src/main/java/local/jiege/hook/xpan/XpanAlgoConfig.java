@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.Map;
 import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Settings;
+import local.jiege.hook.master.MasterM1Config;
+import local.jiege.hook.master.MasterM1Hook;
 import local.jiege.settings.ModuleSettings;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -18,8 +20,7 @@ import org.json.JSONObject;
  *
  * <p>The ROM builds XPAN's physical filter list from the algorithm config sections keyed
  * {@code "master"}; without them the IPU xpan filter list is empty and entering XPAN throws
- * IndexOutOfBounds. These sections are therefore an XPAN dependency, not a Master mode unlock.
- * The module no longer writes any Master identity vendor tag.
+ * IndexOutOfBounds. Only the verified M1 adapter may expose Master mode itself.
  */
 public final class XpanAlgoConfig {
     private static final String TAG = "XpanAlgoConfig";
@@ -29,31 +30,6 @@ public final class XpanAlgoConfig {
     private static final String KEY_HASSELBLAD = "com.oplus.use.hasselblad.style.support";
     /** Compatibility marker: the accepted Master-era name still turns the orange shutter style off. */
     private static final File HASSELBLAD_OFF = new File(ROOT, "master_hasselblad_off");
-
-    /** ROM algorithm config section that makes the XPAN filter list available. */
-    private static final String XPAN_CAPTURE =
-        "{\"mode\":\"master\",\"entity\":[{\"id\":0,\"enable\":1,"
-        + "\"aps_algo_blurless\":0,\"aps_algo_bokeh\":0,\"aps_algo_hdr\":0,"
-        + "\"aps_algo_lowlight_hdr\":0,\"aps_algo_raw_hdr\":0,\"aps_algo_pf\":0,"
-        + "\"aps_algo_fusion\":0,\"aps_algo_rectify\":1,\"aps_algo_supernight\":0,"
-        + "\"aps_algo_superphoto\":0,\"aps_algo_watermark\":1,\"aps_algo_face_beauty\":0,"
-        + "\"aps_algo_rotate_mirror\":1,\"aps_algo_filter\":1,\"aps_algo_single_blur\":0,"
-        + "\"aps_algo_upscale\":1,\"aps_algo_video_blur\":0,\"aps_algo_super_text\":0,"
-        + "\"aps_algo_face_info\":1,\"aps_algo_dered_eye\":0,\"aps_algo_super_raw\":1,"
-        + "\"aps_algo_raw2yuv\":1,\"aps_algo_basic_tone\":1,\"aps_algo_cfr\":1,"
-        + "\"aps_algo_hdr_transform\":1,\"aps_algo_mfnr\":1},"
-        + "{\"id\":1,\"enable\":1,\"aps_algo_none\":1}]}";
-
-    private static final String XPAN_PREVIEW =
-        "{\"mode\":\"master\",\"entity\":[{\"id\":0,\"camera_num\":1,"
-        + "\"separate_preview_video\":0,\"pipelines\":{\"preview\":{\"enable\":1,"
-        + "\"master_input_width\":1440,\"master_input_height\":1080,"
-        + "\"slave_input_width\":0,\"slave_input_height\":0,"
-        + "\"third_input_width\":0,\"third_input_height\":0,"
-        + "\"output_width\":1440,\"output_height\":1080,\"skip_frame_cnt\":0,"
-        + "\"pipeline_copy_from\":\"\",\"algonode_copy_from\":\"\","
-        + "\"algo_list\":[\"preview_default\"]},\"video\":{\"enable\":0},"
-        + "\"asd\":{\"enable\":0}}}]}";
 
     private static long checkedAt;
     private static boolean xpan;
@@ -87,7 +63,7 @@ public final class XpanAlgoConfig {
         return xpan;
     }
 
-    /** Keeps the camera's professional UI (not the Master relabel) while XPAN is on. */
+    /** XPAN alone keeps the professional UI. A verified M1 session owns the original gate. */
     private static void installGate(ClassLoader classLoader) {
         Class<?> clazz = XposedHelpers.findClassIfExists("pa.s0", classLoader);
         if (clazz == null) {
@@ -96,7 +72,7 @@ public final class XpanAlgoConfig {
         }
         XposedHelpers.findAndHookMethod(clazz, "a0", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
-                if (!refresh()) return;
+                if (param.hasThrowable() || !refresh() || MasterM1Hook.active()) return;
                 param.setResult(Boolean.FALSE);
             }
         });
@@ -111,13 +87,19 @@ public final class XpanAlgoConfig {
         String json = stripBom((String) result);
         if (json.isEmpty()) return;
         if (json.contains("\"aps_capture_configs\"")) {
-            String patched = patchAlgoSwitch(json);
-            if (patched != null) {
-                param.setResult(patched);
+            try {
+                MasterM1Config.XpanPatch patched = MasterM1Config.patchXpanAlgo(json);
+                if (patched == null) return;
+                param.setResult(patched.json());
+                // afterHookedMethod runs in reverse order: POP -> XPAN -> M1. This extra
+                // applies only to this result. Never claim ownership of a ROM-provided section.
+                if (patched.addedPair()) param.setObjectExtra(MasterM1Config.XPAN_PAIR, Boolean.TRUE);
                 if (!algoLogged) {
                     algoLogged = true;
-                    Log.i(TAG, "patched algo_switch_config: XPAN capture + preview sections");
+                    Log.i(TAG, "patched algo_switch_config: XPAN resources, pair=" + patched.addedPair());
                 }
+            } catch (Throwable error) {
+                Log.e(TAG, "patch algo switch", error);
             }
             return;
         }
@@ -160,56 +142,6 @@ public final class XpanAlgoConfig {
         } catch (Throwable error) {
             Log.e(TAG, "patch config", error);
         }
-    }
-
-    private static String patchAlgoSwitch(String json) {
-        try {
-            JSONObject root = new JSONObject(stripComments(json));
-            boolean changed = addMode(root.optJSONArray("aps_capture_configs"), XPAN_CAPTURE);
-            changed |= addMode(root.optJSONArray("aps_preview_configs"), XPAN_PREVIEW);
-            return changed ? root.toString() : null;
-        } catch (Throwable error) {
-            Log.e(TAG, "patch algo switch", error);
-            return null;
-        }
-    }
-
-    private static boolean addMode(JSONArray arr, String section) throws Exception {
-        if (arr == null) return false;
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject item = arr.optJSONObject(i);
-            if (item != null && "master".equals(item.optString("mode"))) return false;
-        }
-        arr.put(new JSONObject(section));
-        return true;
-    }
-
-    private static String stripComments(String text) {
-        StringBuilder out = new StringBuilder(text.length());
-        boolean inString = false;
-        boolean escaped = false;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (inString) {
-                out.append(c);
-                if (escaped) escaped = false;
-                else if (c == '\\') escaped = true;
-                else if (c == '"') inString = false;
-                continue;
-            }
-            if (c == '"') {
-                inString = true;
-                out.append(c);
-                continue;
-            }
-            if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
-                while (i < text.length() && text.charAt(i) != '\n') i++;
-                out.append('\n');
-                continue;
-            }
-            out.append(c);
-        }
-        return out.toString();
     }
 
     private static String stripBom(String text) {

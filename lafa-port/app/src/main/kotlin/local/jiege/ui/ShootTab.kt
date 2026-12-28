@@ -50,6 +50,9 @@ private fun LazyListScope.shootItems(
     item(key = "photo") {
         PhotoSection(store)
     }
+    if (LafaSupport.isLafa) {
+        item(key = "gt8_master_v1") { MasterBaselineCard(store) }
+    }
     item(key = "highpixel") {
         var hpColor by remember { mutableStateOf(store.getInt(ModuleSettings.HP_LIVE_COLOR_MODE)) }
         val hpOn = store.moduleFlagState(ModuleSettings.HASSELBLAD_HP).checked
@@ -204,14 +207,15 @@ private fun LazyListScope.shootItems(
         val pending = store.popPending()
         val state = popState
         val popOn = state?.on == true
+        val blocked = store.masterBusy()
         UiGroup(title = "POP") {
             // M4.8: one dedicated path — toggle-pop.sh on/off, wait for the receipt, only then
             // save pop_mode. Pending disables the switch; a failure keeps the previous state.
             CouiSwitchRow(
                 title = "POP模式",
-                summary = POP_SUMMARY,
+                summary = if (blocked) "正在应用大师设置…" else POP_SUMMARY,
                 checked = if (pending) requested ?: popOn else popOn,
-                enabled = !pending,
+                enabled = !pending && !blocked,
                 loading = pending,
                 onCheckedChange = { want ->
                     requested = want

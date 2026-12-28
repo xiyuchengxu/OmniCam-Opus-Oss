@@ -251,6 +251,19 @@ public final class ModuleSettings {
     /** Use the HDR image brightness policy for the camera viewfinder. */
     public static final String VIEWFINDER_HDR = "viewfinder_hdr";
 
+    /**
+     * GT8 Pro Master Mode M1 experimental switch (isolated gt8_master_v1 space; default false).
+     * Never migrated from legacy master_mode_unlock. KSU verifies the current POP/XPAN/HP mix.
+     */
+    public static final String GT8_MASTER_M1_ENABLE = "gt8_master_v1_enable";
+    public static final String GT8_MASTER_M1_GENERATION = "gt8_master_v1_generation";
+    /** Private 64^3 Display-P3 luma LMT for Master viewfinder brightness. */
+    public static final String GT8_MASTER_M1_PREVIEW_LMT = "gt8_master_v1_preview_lmt";
+    /** Optional M1 sub-switch: enable factory Master style panel + Hasselblad orange shutter in M1. */
+    public static final String GT8_MASTER_M1_STYLE_PANEL = "gt8_master_v1_style_panel";
+    /** Separate opt-in. Never reuse the old JPG MAX permission as RAW consent. */
+    public static final String GT8_MASTER_RAW_COMPAT = "gt8_master_raw_compat";
+
     private ModuleSettings() {}
 
     public static String defaultString(String key) {
@@ -289,6 +302,10 @@ public final class ModuleSettings {
         if (LOG_CAPTURE.equals(key)) return true;
         switch (key) {
             case VIEWFINDER_HDR:
+            case GT8_MASTER_M1_ENABLE:
+            case GT8_MASTER_M1_PREVIEW_LMT:
+            case GT8_MASTER_M1_STYLE_PANEL:
+            case GT8_MASTER_RAW_COMPAT:
             case SHUTTER_ALWAYS:
             case SHUTTER_KEEP_MEDIA:
             case SHUTTER_VOLUME_CUSTOM:

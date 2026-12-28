@@ -6,7 +6,8 @@
 #   POP on  + XPAN off -> /data/adb/pop/camera_unit_config
 #   POP off + XPAN on  -> payload/xpan/camera_unit_config (stock + XPAN registration)
 #   POP off + XPAN off -> payload/stock/camera_unit_config (factory)
-# feature: POP on -> POP feature; POP off + HP on -> payload/hp feature; else stock feature.
+# The original POP seed lacks the HP live_photo feature. The HP payload is a
+# superset. Prefer it only when both switches are on and the seed is known.
 #
 # This is the single last writer for unit/feature. It only bind-mounts the two config files;
 # it never rebuilds mode_data.db, never clears other switches and never writes a partition.
@@ -89,7 +90,12 @@ unit_source() {
 
 feature_source() {
   if [ "$(pop_want)" = on ]; then
-    echo "$POP_FEAT"
+    if [ "$(hp_want)" = on ] && [ -f "$HP_FEAT" ] &&
+       [ "$(sha_of "$POP_FEAT")" = 31eecaca7efbfdbd8499b0755b8704602c6e0693bd9aae5815881054dff8e0a5 ]; then
+      echo "$HP_FEAT"
+    else
+      echo "$POP_FEAT"
+    fi
   elif [ "$(hp_want)" = on ] && [ -f "$HP_FEAT" ]; then
     echo "$HP_FEAT"
   else

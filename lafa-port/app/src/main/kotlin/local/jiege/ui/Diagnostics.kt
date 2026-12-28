@@ -19,6 +19,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -226,9 +227,16 @@ internal object AppRestart {
  * [mountNamespace] adds `su -M` (the global mount namespace) — needed by module scripts that mount;
  * plain reads and flag writes keep the caller's namespace.
  */
-internal fun rootCommand(command: String, timeoutSeconds: Long = 8, mountNamespace: Boolean = false): String? {
+internal fun rootCommand(command: String, timeoutSeconds: Long = 8, mountNamespace: Boolean = false): String? =
+    rootResult(command, timeoutSeconds, mountNamespace).successOutput()
+
+internal data class CommandResult(val exitCode: Int? = null, val output: String = "", val failure: String? = null) {
+    fun successOutput(): String? = output.takeIf { exitCode == 0 }
+}
+
+internal fun rootResult(command: String, timeoutSeconds: Long, mountNamespace: Boolean = false): CommandResult {
     val args = if (mountNamespace) listOf("su", "-M", "-c", command) else listOf("su", "-c", command)
-    return commandOutput(args, timeoutSeconds)
+    return runCommand(args, timeoutSeconds)
 }
 
 internal const val MODULE_LOG_DIR = "/data/adb/lafa_logs"
@@ -247,11 +255,14 @@ internal fun readModuleLogs(command: String, timeoutSeconds: Long, file: String?
     return rootCommand("$directoryCheck && $fileCheck$command", timeoutSeconds)
 }
 
-private fun commandOutput(command: List<String>, timeoutSeconds: Long): String? {
+private fun commandOutput(command: List<String>, timeoutSeconds: Long): String? =
+    runCommand(command, timeoutSeconds).successOutput()
+
+private fun runCommand(command: List<String>, timeoutSeconds: Long): CommandResult {
     val process = try {
         ProcessBuilder(command).redirectErrorStream(true).start()
     } catch (_: Exception) {
-        return null
+        return CommandResult(failure = "无法启动 " + command.first() + "，请检查命令是否可用")
     }
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
     val output = FutureTask { process.inputStream.bufferedReader().use { it.readText() } }
@@ -261,13 +272,16 @@ private fun commandOutput(command: List<String>, timeoutSeconds: Long): String? 
             start()
         }
         val waitNanos = (deadline - System.nanoTime()).coerceAtLeast(0)
-        if (!process.waitFor(waitNanos, TimeUnit.NANOSECONDS) || process.exitValue() != 0) return null
-        return output.get((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+        if (!process.waitFor(waitNanos, TimeUnit.NANOSECONDS)) throw TimeoutException()
+        val text = output.get((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+        return CommandResult(process.exitValue(), text)
+    } catch (_: TimeoutException) {
+        return CommandResult(failure = "命令超时（$timeoutSeconds 秒），未确认结果")
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
-        return null
+        return CommandResult(failure = "命令被中断，未确认结果")
     } catch (_: Exception) {
-        return null
+        return CommandResult(failure = "读取命令结果失败")
     } finally {
         output.cancel(true)
         if (process.isAlive) process.destroyForcibly()

@@ -54,6 +54,13 @@ def collect(src):
     return sorted(out)
 
 
+def posix_mode(rel, path):
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    if os.name == "nt":
+        return 0o755 if rel.endswith(".sh") else 0o644
+    return mode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default=OUT, help="打包后的 ZIP 路径")
@@ -68,15 +75,17 @@ def main():
     if stale:
         sys.exit("调色盘链路已退役，但模块树里还有旧资源（删掉后再打包）:\n"
                  + "\n".join(stale[:20]))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=os.path.basename(out) + ".", suffix=".tmp", dir=os.path.dirname(out))
     try:
         with os.fdopen(fd, "w+b") as archive:
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zip_handle:
                 for rel, path in entries:
-                    mode = os.stat(path).st_mode
+                    mode = posix_mode(rel, path)
                     info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
                     info.compress_type = zipfile.ZIP_DEFLATED
-                    info.external_attr = (stat.S_IMODE(mode) | stat.S_IFREG) << 16
+                    info.create_system = 3
+                    info.external_attr = (mode | stat.S_IFREG) << 16
                     with open(path, "rb") as handle:
                         zip_handle.writestr(info, handle.read())
             size = archive.tell()
@@ -95,7 +104,7 @@ def main():
     print("  entries %d, %.1f MB, sha256 %s" % (len(entries), size / 1024 / 1024, digest))
     execs = [rel for rel, _ in entries if rel.endswith(".sh")]
     print("  scripts %d (all 755? %s)" % (len(execs), "yes" if all(
-        (os.stat(dict(entries)[rel]).st_mode & 0o111) for rel in execs) else "NO"))
+        (posix_mode(rel, dict(entries)[rel]) & 0o111) for rel in execs) else "NO"))
 
 
 if __name__ == "__main__":

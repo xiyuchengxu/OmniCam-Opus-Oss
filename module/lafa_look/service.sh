@@ -183,6 +183,41 @@ hp_record "$(hp_want)"
 # 开机重新核对现有回执，未完成的切换交给守护进程。
 sh "$MODDIR/bin/xpan.sh" verify >/dev/null 2>&1
 
+# 大师模式只验证最终配置。切换暂未完成时保留请求与代数，稍后重试。
+M1_RETRY=-1
+reconcile_master() {
+  if sh "$MODDIR/bin/master_m1.sh" reconcile --locked >/dev/null 2>&1; then
+    M1_RETRY=-1
+  else
+    M1_RETRY=100
+  fi
+}
+[ ! -f "$MODDIR/bin/master_m1.sh" ] || reconcile_master
+
+# 只有状态变化或需重试时才验证文件，避免每 50 ms 计算哈希。除本轮操作外，
+# 还要识别直接调用 toggle-pop.sh / xpan.sh 等已经写好回执的变化。
+watch_master() {
+  local key value signature
+  if [ ! -f "$MODDIR/config/master_m1" ]; then
+    M1_LAST=
+    M1_RETRY=-1
+    return 0
+  fi
+  signature="$POP:$XPAN:$HP"
+  [ ! -f /data/adb/pop/enable ] || signature="$signature:armed"
+  for key in pop_applied xpan_applied hp_applied config_applied; do
+    value=
+    [ ! -r "$MODDIR/config/$key" ] || IFS= read -r value < "$MODDIR/config/$key"
+    signature="$signature:${value:-unknown}"
+  done
+  if [ "$HP_RECHECK" = 1 ] || [ "$M1_RETRY" = 0 ] ||
+     { [ -n "$M1_LAST" ] && [ "$signature" != "$M1_LAST" ]; }; then
+    reconcile_master
+  elif [ "$M1_RETRY" -gt 0 ]; then
+    M1_RETRY=$((M1_RETRY - 1))
+  fi
+  M1_LAST=$signature
+}
 
 # 21mm 主摄满幅·HAL 半（第七十三轮）：换镜头点 [SATSwitchRatio] 0.9186 -> 0.875。
 # post-fs-data.sh 已经先挂过一次（那时 HAL 还没起来）；这里再兜一次，顺便处理「关掉开关」的情况。
@@ -204,6 +239,7 @@ unlock_module
   mkdir -p "$CAM_DIR/jiege"
   unlock_module
   XPAN_FAILED=
+  M1_LAST=
   while true; do
     # 一键还原 / 卸载写过 daemon_stop 就退出，不再重挂任何东西
     [ -f "$STOP" ] && break
@@ -255,6 +291,7 @@ unlock_module
       HP_RECHECK=1
     fi
     [ "$HP_RECHECK" != 1 ] || hp_record "$HP"
+    watch_master
     unlock_module
     sleep 0.05
   done

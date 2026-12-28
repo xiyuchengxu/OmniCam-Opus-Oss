@@ -336,9 +336,14 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 if (!skip("no_hp")) Unlock25mp.installCamera(classLoader);
                 // 哈苏超清（marker hasselblad_hp）：往 vendor tag 配置追加 OP Camera PRO 那组 tag。
                 if (!skip("no_hp")) HasselbladHighPixel.installCamera(classLoader);
+                // Xposed after 回调逆序执行，先由 XPAN 补节，再由大师合并专业算法。
+                if (CAMERA.equals(param.processName) && !skip("no_master_m1")) {
+                    Log.guard("GT8MasterM1", "master M1 hook",
+                        () -> local.jiege.hook.master.MasterM1Hook.installCamera(classLoader));
+                }
                 // XPAN 算法配置：XPAN 的物理滤镜列表来自 master 算法/采集节；只补这两节和
                 // 哈苏橙快门，不写任何大师身份 vendor tag。
-                if (!skip("no_hp")) XpanAlgoConfig.installCamera(classLoader);
+                if (!skip("no_xpan_algo")) XpanAlgoConfig.installCamera(classLoader);
                 // POP 前置 BasicTone 白名单：装在 XpanAlgoConfig 的 getValidConfigData hook 之后，
                 // 仅在 POP 门开启时把运行时解密 JSON 的 common 前摄 entity id=1 开关置 1。
                 if (popHooks() && !skip("no_pop_rest")) {

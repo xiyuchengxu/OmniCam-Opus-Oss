@@ -30,7 +30,7 @@ rm -rf /data/adb/lafa_palette || exit 1
 rm -rf /data/user/0/com.coloros.gallery3d/files/jiege_ipu \
        /data/user/0/com.coloros.gallery3d/files/jiege || exit 1
 
-for flag in pop hp wide21 pop_frame xpan hp_applied hp_mounted xpan_applied config_applied; do
+for flag in pop hp wide21 pop_frame xpan hp_applied hp_mounted xpan_applied config_applied master_m1 master_m1_lmt master_m1_applied master_m1_gen master_m1.log; do
   rm -f "$MODDIR/config/$flag" || exit 1
 done
 printf 'stock\n' > "$MODDIR/config/current" && printf 'stock\n' > "$MODDIR/config/applied" || exit 1

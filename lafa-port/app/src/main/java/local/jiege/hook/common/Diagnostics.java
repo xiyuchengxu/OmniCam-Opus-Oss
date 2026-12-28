@@ -53,6 +53,39 @@ public final class Diagnostics {
         try {
             XposedBridge.hookMethod(callMethod(XposedHelpers.findClass(provider, loader)), new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args.length < 3 || !(param.args[0] instanceof String)) return;
+                    if (DiagnosticsContract.METHOD_MASTER_C0.equals(param.args[0]) && "camera".equals(section)) {
+                        Bundle result = Bundle.EMPTY;
+                        try {
+                            if (fromModule() && param.args[2] instanceof Bundle input) {
+                                result = local.jiege.hook.master.MasterObservation.call(loader,
+                                        currentApplication(), (String) param.args[1], input);
+                            }
+                        } catch (Throwable error) {
+                            Log.optional("GT8MasterC0", "provider request", error);
+                            Bundle failure = new Bundle();
+                            failure.putString(DiagnosticsContract.C0_ERROR, "相机观察接口异常");
+                            result = failure;
+                        }
+                        param.setResult(result);
+                        return;
+                    }
+                    if (DiagnosticsContract.METHOD_MASTER_M1.equals(param.args[0]) && "camera".equals(section)) {
+                        Bundle result = Bundle.EMPTY;
+                        try {
+                            if (fromModule() && param.args[2] instanceof Bundle input) {
+                                result = local.jiege.hook.master.MasterM1Hook.call(loader,
+                                        currentApplication(), (String) param.args[1], input);
+                            }
+                        } catch (Throwable error) {
+                            Log.optional("GT8MasterM1", "provider request", error);
+                            Bundle failure = new Bundle();
+                            failure.putString(DiagnosticsContract.M1_ERROR, "大师 M1 回执接口异常");
+                            result = failure;
+                        }
+                        param.setResult(result);
+                        return;
+                    }
                     if (!DiagnosticsContract.METHOD_STATE.equals(param.args[0])) return;
                     param.setResult(fromModule() ? state() : Bundle.EMPTY);
                 }

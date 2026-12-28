@@ -34,6 +34,41 @@ class SettingsStore(context: Context) {
     internal fun moduleFlagState(key: String): ModuleFlagState =
         ModuleFlagState(checked = get(key), pending = pendingFlags[key] == true)
 
+    internal fun masterBusy() = pendingFlags[ModuleSettings.GT8_MASTER_M1_ENABLE] == true
+    internal fun masterGeneration() = preferences.getLong(ModuleSettings.GT8_MASTER_M1_GENERATION, 0L)
+
+    // The KSU script already stops the camera. Commit the matching receipt in one write,
+    // without scheduling a second force-stop when the user reopens it.
+    internal fun commitMaster(enabled: Boolean, lmt: Boolean, generation: Long): Boolean =
+        preferences.edit()
+            .putBoolean(ModuleSettings.GT8_MASTER_M1_ENABLE, enabled)
+            .putBoolean(ModuleSettings.GT8_MASTER_M1_PREVIEW_LMT, lmt)
+            .putLong(ModuleSettings.GT8_MASTER_M1_GENERATION, generation)
+            .commit()
+
+    // Keep a switch transaction alive even if LazyColumn disposes the card during the su call.
+    internal fun changeMaster(enabling: Boolean, operation: () -> String, onFinished: (String) -> Unit) {
+        if (masterBusy()) return
+        if (enabling && (popPending() || pendingFlags[ModuleSettings.XPAN_MODE] == true ||
+                pendingFlags[ModuleSettings.HASSELBLAD_HP] == true)) {
+            onFinished("拍摄模式正在切换，请稍后重试")
+            return
+        }
+        pendingFlags[ModuleSettings.GT8_MASTER_M1_ENABLE] = true
+        flagExecutor.execute {
+            val message = try {
+                operation()
+            } catch (error: Exception) {
+                Log.e("OmniCam", "Master operation failed", error)
+                "大师操作异常，未确认结果，请刷新回执"
+            }
+            mainHandler.post {
+                pendingFlags.remove(ModuleSettings.GT8_MASTER_M1_ENABLE)
+                onFinished(message)
+            }
+        }
+    }
+
     // Called on the main thread. The operation survives leaving the settings page.
     internal fun changeModuleFlag(
         key: String,
@@ -43,6 +78,10 @@ class SettingsStore(context: Context) {
         onFinished: (Boolean) -> Unit,
     ) {
         if (pendingFlags[key] == true || get(key) == enabled) return
+        if ((key == ModuleSettings.XPAN_MODE || key == ModuleSettings.HASSELBLAD_HP) && masterBusy()) {
+            onFinished(false)
+            return
+        }
         pendingFlags[key] = true
         flagExecutor.execute {
             val applied = applyModuleFlag(flag, receipt, enabled)
@@ -125,6 +164,10 @@ class SettingsStore(context: Context) {
      */
     internal fun changePopMode(enabled: Boolean, onFinished: (PopResult) -> Unit) {
         if (pendingFlags[ModuleSettings.POP_MODE] == true) return
+        if (masterBusy()) {
+            onFinished(PopResult(false, true, PopState.unknown()))
+            return
+        }
         pendingFlags[ModuleSettings.POP_MODE] = true
         popExecutor.execute {
             var state = PopState.unknown()

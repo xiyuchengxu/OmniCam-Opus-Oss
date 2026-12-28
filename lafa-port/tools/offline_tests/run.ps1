@@ -14,10 +14,14 @@ New-Item -ItemType Directory -Force $out | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'shim compile failed' }
 
 $sources = @(Get-ChildItem (Join-Path $project 'app/src/main/java/local/jiege/hook/filters') -Filter *.java | ForEach-Object FullName)
+$sources += @(Get-ChildItem (Join-Path $project 'app/src/main/java/local/jiege/hook/master') -Filter *.java | ForEach-Object FullName)
+$sources += @(Get-ChildItem (Join-Path $project 'app/src/main/java/local/jiege/master') -Filter *.java | ForEach-Object FullName)
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Log.java')
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Diagnostics.java')
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/DiagnosticsContract.java')
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Settings.java')
+$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/DataStore.java')
+$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Reflection.java')
 # FilterGroupInjector reaches the camera through Symbols (DexKit-backed); compile against the DexKit AAR.
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Symbols.java')
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/SymbolSearch.java')
@@ -35,7 +39,8 @@ $sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/watermark/Jp
 $sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/ModelPresets.java')
 $sources += (Join-Path $PSScriptRoot 'FiltersOfflineTest.java')
 $sources += (Join-Path $PSScriptRoot 'JpegModelPatcherOfflineTest.java')
-& javac -encoding UTF-8 -d $out -cp "$out;$xposed;$android" $sources
+# Compile all hooks against the real API. Only JVM execution uses the reflection shim.
+& javac -encoding UTF-8 -d $out -cp "$xposed;$android;$out" $sources
 if ($LASTEXITCODE -ne 0) { throw 'offline test compile failed' }
 & java '-Dfile.encoding=UTF-8' -cp "$out;$xposed;$android" FiltersOfflineTest
 if ($LASTEXITCODE -ne 0) { throw 'offline tests failed' }

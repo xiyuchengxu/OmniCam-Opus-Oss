@@ -133,11 +133,12 @@ internal fun ModuleFlagSwitch(
 ) {
     val context = LocalContext.current.applicationContext
     val state = store.moduleFlagState(key)
+    val blocked = (key == ModuleSettings.XPAN_MODE || key == ModuleSettings.HASSELBLAD_HP) && store.masterBusy()
     CouiSwitchRow(
         title = title,
-        summary = if (state.pending) "正在应用…" else summary,
+        summary = if (blocked) "正在应用大师设置…" else if (state.pending) "正在应用…" else summary,
         checked = state.checked,
-        enabled = !state.pending,
+        enabled = !state.pending && !blocked,
         loading = state.pending,
         onCheckedChange = { requested ->
             store.changeModuleFlag(key, flag, receipt, requested) { applied ->

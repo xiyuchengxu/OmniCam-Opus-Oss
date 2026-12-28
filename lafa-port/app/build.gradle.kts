@@ -15,7 +15,7 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = 1402
-        versionName = "1.4.2"
+        versionName = "1.4.2-GT8-M1-R8"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static") }
@@ -61,6 +61,8 @@ android {
 
     // Bundle the same PLD assets as the module ZIP from their single source.
     sourceSets.getByName("main").assets.srcDir(rootProject.file("../module/lafa_look/payload/pld_watermark"))
+    // The camera can read this copy even if it cannot open the KSU-staged LMT.
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("../module/lafa_look/payload/master"))
 
     packaging {
         // LSPosed loads the native part straight from the APK (assets/native_init).

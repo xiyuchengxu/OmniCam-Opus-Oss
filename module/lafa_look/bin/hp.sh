@@ -22,10 +22,18 @@ verify() {
     echo "hp $1: feature table unavailable"
     return 1
   fi
-  # 2026-12-24：SAT 下线后共享 feature 表就是 POP 自己那份（pop.sh 从 pop_seed 播种）。
-  if cmp -s "/data/adb/pop/${TARGET##*/}" "$TARGET"; then
-    echo "hp $1: shared POP feature table verified"
-    return 0
+  # A stock table can also be bound by config.sh after disabling POP.
+  # The original POP seed does not contain HP live_photo. A matching POP
+  # source alone only suffices when HP is off.
+  if [ "$1" = off ]; then
+    if [ -f "$MODDIR/config/pop" ] && cmp -s "/data/adb/pop/${TARGET##*/}" "$TARGET"; then
+      echo "hp off: shared POP feature table verified"
+      return 0
+    fi
+    if [ ! -f "$MODDIR/config/pop" ] && cmp -s "$MODDIR/payload/stock/${TARGET##*/}" "$TARGET"; then
+      echo "hp off: stock feature table verified"
+      return 0
+    fi
   fi
   if cmp -s "$SRC" "$TARGET"; then
     if [ "$1" = on ]; then
