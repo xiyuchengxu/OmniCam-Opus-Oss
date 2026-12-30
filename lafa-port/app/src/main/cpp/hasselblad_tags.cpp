@@ -48,6 +48,8 @@ constexpr const char *kPreviewKey = "com.oplus.high.livephoto.back.previewsize";
 // 暗场景的 ALGO_HYBRIDRAW_NIGHT 用非 ZSL（APS_BRACKET_TR_PSL_STATIC）。把前者改成后者做验证。
 constexpr const char *kZslMarker = "/data/user/0/com.oplus.camera/files/jiege/hp_aps_nonzl";
 constexpr const char *kEvMarker = "/data/user/0/com.oplus.camera/files/jiege/hp_aps_ev";
+// R9: Master JPG MAX mirrors its opt-in here so the -18 EV frame is neutralised even with HP off.
+constexpr const char *kMasterJpgMaxMarker = "/data/user/0/com.oplus.camera/files/jiege/master_jpg_max";
 // 50MP + 实况：亮场景 APS 会选 ALGO_HYBRIDRAW_MASTER_HQRAW，它里面的 QBC 计划输出 12MP
 // stage-one，而管线按 8192x6144 取，结果整张全零（黑封面）。实况开着时让这条计划不成立，
 // 回退到分箱计划 + 放大（也就是暗场景那条能出图的路线）。
@@ -235,7 +237,7 @@ void patchApsBracket(void **buffer, int length) {
 
 void patchApsEvList(void **buffer, int length) {
     if (!buffer || !*buffer || length <= 0) return;
-    if (access(kEvMarker, F_OK) != 0) return;
+    if (access(kEvMarker, F_OK) != 0 && access(kMasterJpgMaxMarker, F_OK) != 0) return;
     const char *text = static_cast<const char *>(*buffer);
     size_t size = static_cast<size_t>(length);
     static const char *kModes[] = {

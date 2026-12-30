@@ -13,7 +13,7 @@ import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Symbols;
 import local.jiege.master.MasterM1State;
 
-/** Only a synchronous professional Lut3dDataManager.load may override CombineLut's directory. */
+/** Share the calibrated luminance data, never the per-mode renderer or capture state. */
 final class MasterPreview {
     private static final File TABLES = new File("/data/user/0/com.oplus.camera/files/jiege/gt8_master_lmt");
     private static final File STOCK_TABLES = new File("/odm/etc/camera/basictone/lmt");
@@ -22,6 +22,7 @@ final class MasterPreview {
     private static volatile String preparationError;
     private static final String OUTER = "gt8.master.preview.parent";
     private static final String PRIVATE = "gt8.master.preview.private";
+    private static final String XPAN = "gt8.xpan.preview.private";
     private static final String STOCK = "gt8.master.preview.stock";
     private static final String RENDERER = "gt8.master.preview.renderer";
     private static final ThreadLocal<Boolean> OWNER = new ThreadLocal<>();
@@ -30,6 +31,7 @@ final class MasterPreview {
     private static final AtomicInteger SUCCESSES = new AtomicInteger();
     private static volatile String last = "尚未观测到大师预览加载";
     private static volatile long rejected = -1L;
+    private static volatile boolean xpanRejected;
 
     private static final class Load {
         final long generation;
@@ -37,14 +39,22 @@ final class MasterPreview {
         boolean attempted;
         boolean accepted;
         boolean fallback;
+        final boolean xpan;
 
-        Load(long generation, MasterPreviewTables.Prepared tables) {
+        Load(long generation, MasterPreviewTables.Prepared tables, boolean xpan) {
             this.generation = generation;
             this.tables = tables;
+            this.xpan = xpan;
         }
     }
 
     private MasterPreview() {}
+
+    static boolean calibratedXpan(Object manager) {
+        Load pending = LOADING.get();
+        if (pending != null && pending.attempted) return pending.xpan && pending.accepted;
+        return Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(manager, XPAN));
+    }
 
     static String status() {
         return last + " · 本进程加载成功 " + SUCCESSES.get() + "/" + ATTEMPTS.get();
@@ -128,7 +138,7 @@ final class MasterPreview {
                 p.setObjectExtra(STOCK, stock);
                 p.args[0] = pending.tables.directory().getAbsolutePath();
                 pending.attempted = true;
-                ATTEMPTS.incrementAndGet();
+                if (!pending.xpan) ATTEMPTS.incrementAndGet();
             }
 
             @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
@@ -155,16 +165,21 @@ final class MasterPreview {
                         : MasterM1State.previewForMode(owner, mode));
                 boolean prior = ATTEMPTS.get() > 0
                         && Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(p.thisObject, PRIVATE));
-                if (!master && !prior) return;
+                boolean xpan = "xpan".equals(p.args[2]) && MasterM1Hook.compatibleCamera();
+                boolean priorXpan = Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(p.thisObject, XPAN));
+                if (!master && !prior && !xpan && !priorXpan) return;
                 Load request = null;
-                if (master) {
+                if (xpan && !xpanRejected) {
+                    MasterPreviewTables.Prepared tables = prepare();
+                    if (tables != null) request = new Load(-1L, tables, true);
+                } else if (master && !xpan) {
                     MasterM1State.GateDecision gate = MasterM1Hook.refreshGate(false);
                     if (!gate.active() || !gate.previewLmt()) last = "未启用";
                     else if (rejected != gate.generation()) {
                         // After a rejected load, leave the working stock cache alone until
                         // the user changes the request or starts a new camera process.
                         MasterPreviewTables.Prepared tables = prepare();
-                        if (tables != null) request = new Load(gate.generation(), tables);
+                        if (tables != null) request = new Load(gate.generation(), tables, false);
                         else {
                             last = preparationError + "，沿用原厂表";
                             if (AndroidAppHelper.currentApplication() != null) rejected = gate.generation();
@@ -174,9 +189,10 @@ final class MasterPreview {
                 // 7.006.424 compares only index and size before reusing the previous mode's LUT.
                 // A first load can precede onStart. Invalidate when the actual directory changes,
                 // including the first confirmed Master load and rollback with the same index.
-                if ((request != null) != prior) {
+                if ((request != null && !request.xpan) != prior || (request != null && request.xpan) != priorXpan) {
                     symbols.set("Lut3d.index", p.thisObject, -1);
                     if (prior) XposedHelpers.removeAdditionalInstanceField(p.thisObject, PRIVATE);
+                    if (priorXpan) XposedHelpers.removeAdditionalInstanceField(p.thisObject, XPAN);
                 }
                 if (request != null) LOADING.set(request);
             }
@@ -188,6 +204,16 @@ final class MasterPreview {
                 // A cache hit also returns false, without calling init. Keep the previous
                 // successful directory marker and never count a cache hit as a fresh load.
                 if (pending == null || !pending.attempted) return;
+                if (pending.xpan) {
+                    if (pending.accepted && !p.hasThrowable() && Boolean.TRUE.equals(p.getResult())) {
+                        XposedHelpers.setAdditionalInstanceField(p.thisObject, XPAN, Boolean.TRUE);
+                    } else {
+                        xpanRejected = true;
+                        XposedHelpers.removeAdditionalInstanceField(p.thisObject, XPAN);
+                        if (!pending.fallback || p.hasThrowable()) symbols.set("Lut3d.index", p.thisObject, -1);
+                    }
+                    return;
+                }
                 if (pending.accepted && !p.hasThrowable() && Boolean.TRUE.equals(p.getResult())) {
                     XposedHelpers.setAdditionalInstanceField(p.thisObject, PRIVATE, Boolean.TRUE);
                     SUCCESSES.incrementAndGet();

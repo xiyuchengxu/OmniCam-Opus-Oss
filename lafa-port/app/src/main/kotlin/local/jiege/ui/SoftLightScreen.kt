@@ -42,7 +42,7 @@ internal fun XpanCleanEntry(store: SettingsStore, onOpen: () -> Unit) {
     val cleaned = XPAN_CLEAN.filter { store.get(it.first) }.joinToString("，") { it.second.removePrefix("关闭") }
     CouiNavRow(
         title = "XPAN取景净化",
-        summary = if (cleaned.isEmpty()) "未启用" else "已关闭$cleaned",
+        summary = if (cleaned.isEmpty()) "显影时会短暂显示负片，可在这里关闭动画" else "已关闭$cleaned",
         onClick = onOpen,
     )
 }

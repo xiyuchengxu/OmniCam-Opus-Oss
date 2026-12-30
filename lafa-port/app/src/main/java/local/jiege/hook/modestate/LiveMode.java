@@ -23,6 +23,10 @@ public final class LiveMode {
 
     private LiveMode() {}
 
+    public static String currentMode() {
+        return last;
+    }
+
     /** Records the mode being entered. Written atomically so the reader never sees half a name. */
     public static void write(String mode) {
         if (mode == null || mode.isEmpty() || mode.equals(last)) return;
@@ -49,6 +53,7 @@ public final class LiveMode {
         // 第268轮：XPAN 的 HDR 指令补丁只在 XPAN 会话里生效（否则普通照片也会走 XPAN 那条
         // HDR 分支，跳过 HDR→SDR 转换，落线性暗帧）。这里跟着模式切换打/还原。
         local.jiege.hook.xpan.XpanHdrGate.onMode(mode);
+        local.jiege.hook.preview.ViewfinderHdr.onMode(mode);
     }
 
     /**

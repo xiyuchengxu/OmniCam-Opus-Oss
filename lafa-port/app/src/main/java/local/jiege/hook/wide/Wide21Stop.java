@@ -187,6 +187,18 @@ public final class Wide21Stop {
     private static Object stopValue;
     /** 最近一次 {@code yl.f.e(mode)} 拿到的模式名（小写），给「按模式微调档位」用。 */
     private static volatile String lastMode = "";
+    /** 大师模式（后置）下的实时请求倍率与用户显式选档状态，供会话重建保档与 Wide21HiRes 裁切控制使用。 */
+    private static volatile float masterZoom = ONE;
+    private static volatile float masterTargetZoom = ONE;
+    private static volatile boolean masterZoomTouched;
+    private static volatile boolean masterFront;
+    private static boolean loggedMasterRoute;
+    private static boolean loggedMasterSession;
+    private static boolean loggedMasterScale;
+    private static final float UW_RATIO = 0.6f;
+    private static final float MASTER_WIDE_CUTOFF = 0.865f;
+    private static final float MASTER_TELE_CUTOFF = 2.65f;
+    private static final float MASTER_STOCK_TELE_CUTOFF = 2.95f;
     private Wide21Stop() {}
 
     /** 给同一功能里的其它类用：功能是否打开（哈苏超清按自己的总开关算）。 */
@@ -239,6 +251,29 @@ public final class Wide21Stop {
     /** 最近一次点档请求的比例；还没点过时返回 -1。 */
     static float lastTap() {
         return lastTap;
+    }
+
+    /**
+     * 后置大师模式（{@code wm.m0} / {@code "professional"}，且 {@code MasterM1Hook.active()} 为真）
+     * 下是否接管 {@code DisableZoomCrop}。对普通拍照、POP、XPAN、哈苏超清、视频、前置全部返回 false。
+     */
+    static boolean masterCropArmed() {
+        if (!local.jiege.hook.master.MasterM1Hook.active() || !on()) return false;
+        Object p = presenter;
+        if (p != null) return isMasterPresenter(p);
+        return isProMode() && !masterFront;
+    }
+
+    /** 后置大师模式当前目标 UI 倍率（预览与拍照同步）。 */
+    static float masterZoomRatio() {
+        float z = masterZoom;
+        if (z > 0f) return z;
+        Object p = presenter;
+        if (p != null) {
+            float ui = getPresenterUiZoom(p);
+            if (ui > 0f) return ui;
+        }
+        return ONE;
     }
 
     /** Marker wins over the module switches; every switch off disables every hook effect. */
@@ -401,7 +436,8 @@ public final class Wide21Stop {
         Log.guard(TAG, "high pixel wheel sync", () -> installHighPixelWheelSync(classLoader));
         Log.guard(TAG, "xpan range", () -> installXpanRangeHook(classLoader));
         Log.guard(TAG, "hp range", () -> installHpRangeHook(classLoader));
-        Log.i(TAG, "installed v86, marker=" + (MARKER.exists() ? "on" : "off")
+        Log.guard(TAG, "master zoom", () -> installMasterZoomHooks(classLoader));
+        Log.i(TAG, "installed v87, marker=" + (MARKER.exists() ? "on" : "off")
             + " wide=" + wideOn() + " tele=" + teleOn());
     }
 
@@ -1040,6 +1076,9 @@ public final class Wide21Stop {
                         if (!next.equals(lastMode)) {
                             lastMode = next;
                             lastTap = -1f;
+                            masterZoom = ONE;
+                            masterTargetZoom = ONE;
+                            masterZoomTouched = false;
                         }
                     }
                     if (!on()) return;
@@ -1219,7 +1258,7 @@ public final class Wide21Stop {
      * d2.b 是轮盘那几个圈的数据（ArrayList&lt;Float&gt;）。相机按插入顺序装进去
      * （0.6 / 0.875 / 2 / 3 / 2.7 / 回收槽），这里排成升序，轮盘上才是 0.6→0.8→1→2→2.7→3。
      */
-    @SuppressWarnings("rawtypes")
+    @SuppressWarnings({"rawtypes", "unchecked"})
     private static void sortClickPoints(Object presenter) {
         try {
             Object value = XposedHelpers.getObjectField(presenter, "b");
@@ -1306,5 +1345,477 @@ public final class Wide21Stop {
             }
         }
         list.add(value);
+    }
+
+    /**
+     * GT8 Pro 后置大师模式（Non-SAT 物理单摄架构）三摄切镜路由、物理相对倍率换算与会话保档：
+     * <ul>
+     *   <li>{@code < 0.865f}（{@code 0.6x} 及 {@code 0.6x..0.85x} 连续滑动如 {@code 0.8x}）→ 超广角 {@code rear_wide}
+     *       （原生 16mm={@code 0.6x}，{@code CONTROL_ZOOM_RATIO = uiZoom / 0.6f}）</li>
+     *   <li>{@code [0.865f, 2.65f)}（{@code 0.9x=0.875f}、{@code 1x=1.0f}、{@code 2x=2.0f}）→ 主摄 {@code rear_main}
+     *       （Non-SAT 物理 {@code cameraId=2} 原生满幅 21mm={@code 0.875x}，{@code CONTROL_ZOOM_RATIO = uiZoom / 0.875f}：
+     *       {@code 0.9x -> 1.0f} 21mm，{@code 1x -> 1.142857f} 24mm，{@code 2x -> 2.285714f} 48mm）</li>
+     *   <li>{@code >= 2.65f}（{@code 2.7x=2.7f}、{@code 3x=3.0f}、{@code 6x=6.0f}）→ 长焦 {@code rear_tele}
+     *       （Non-SAT 物理 {@code cameraId=3} 原生满幅 65mm={@code 2.7x}，{@code CONTROL_ZOOM_RATIO = uiZoom / 2.7f}：
+     *       {@code 2.7x -> 1.0f} 65mm，{@code 3x -> 1.111111f} 72mm，{@code 6x -> 2.222222f} 144mm）</li>
+     * </ul>
+     * 同时覆盖普通大师 {@code JPG}/{@code RAW} 与 {@code JPG MAX}/{@code RAW MAX}，其它模式完全不介入。
+     */
+    private static void installMasterZoomHooks(ClassLoader loader) {
+        final Class<?> d2Class = XposedHelpers.findClass(ZOOM_UI, loader);
+        final Class<?> g0Class = XposedHelpers.findClass("zl.g0", loader);
+        final Class<?> ylfClass = XposedHelpers.findClass(ZOOM_FOCAL, loader);
+
+        // 1) 长焦切镜阈值 d2.z()：大师模式开启 teleOn() 时从 3.0f 下调为 2.7f（d2.H 读 jb.c.M0 不受影响）。
+        Log.guard(TAG, "master d2.z", () ->
+            XposedHelpers.findAndHookMethod(d2Class, "z", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!teleOn() || !isMasterPresenter(param.thisObject)) return;
+                    Object res = param.getResult();
+                    if (res instanceof Float && (Float) res > TELE_RATIO) {
+                        param.setResult(TELE_RATIO);
+                    }
+                }
+            }));
+
+        // 2) 轮盘圆圈点击 d2.Z(float, boolean)（JPG MAX / RAW MAX 与普通大师点击点档的主入口）。
+        Log.guard(TAG, "master d2.Z", () ->
+            XposedHelpers.findAndHookMethod(d2Class, "Z", float.class, boolean.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!isMasterPresenter(param.thisObject)) return;
+                    float zoom = (Float) param.args[0];
+                    recordMasterTarget(param.thisObject, zoom, true);
+                    preClearOppositeLens(loader, param.thisObject, zoom);
+                }
+            }));
+
+        // 3) 常规超广角切换 d2.C0(float)：把 < 1.0f 硬编码阈值对齐 SAT 切镜点 0.865f，并在超广角切回 0.9x 时保留 0.875f。
+        Log.guard(TAG, "master d2.C0", () ->
+            XposedHelpers.findAndHookMethod(d2Class, "C0", float.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!wideOn() || !isMasterPresenter(param.thisObject)) return;
+                    float zoom = (Float) param.args[0];
+                    recordMasterTarget(param.thisObject, zoom, false);
+                    Object model = XposedHelpers.getObjectField(param.thisObject, "H0");
+                    if (model == null) return;
+                    boolean recording = Boolean.TRUE.equals(
+                        XposedHelpers.callMethod(model, "isVideoRecording"));
+                    boolean uwOn = isDataKeyOn(loader, "b");
+                    if (!uwOn) {
+                        if (zoom >= MASTER_WIDE_CUTOFF) {
+                            // 0.875f..1.0f 留在主摄，禁止误开超广角；< 0.865f（含 0.8x）放行给原厂切入 rear_wide。
+                            param.setResult(Boolean.FALSE);
+                        }
+                        return;
+                    }
+                    if (!recording && zoom >= MASTER_WIDE_CUTOFF) {
+                        // 从 0.6x..0.85x 切到 0.9x (0.875f) 或 >= 1.0f：关掉超广角并保留目标倍率 zoom（原厂写死 1.0f）。
+                        setDataKeyNotify(loader, "b", "off");
+                        setDataKeySilent(loader, "m", Boolean.FALSE);
+                        XposedHelpers.callMethod(param.thisObject, "E0", zoom, false);
+                        XposedHelpers.callMethod(param.thisObject, "o", zoom, zoom);
+                        param.setResult(Boolean.TRUE);
+                    }
+                }
+            }));
+
+        // 4) 轮盘滑动 d2.a0(FFZZZZ)：把超广角→主摄切镜点对齐到 0.865f，以及 jb.c.y 分支的同镜头变焦更新。
+        Log.guard(TAG, "master d2.a0", () ->
+            XposedHelpers.findAndHookMethod(d2Class, "a0",
+                float.class, float.class, boolean.class, boolean.class, boolean.class, boolean.class,
+                new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isMasterPresenter(param.thisObject)) return;
+                        Object ui = param.thisObject;
+                        float zoom = (Float) param.args[0];
+                        float prev = (Float) param.args[1];
+                        boolean allowUw = (Boolean) param.args[3];
+                        boolean feedback = (Boolean) param.args[4];
+                        recordMasterTarget(ui, zoom, false);
+
+                        Object cfg = XposedHelpers.getObjectField(ui, "s0");
+                        Object model = XposedHelpers.getObjectField(ui, "H0");
+                        if (cfg == null || model == null) return;
+                        boolean busy = XposedHelpers.getBooleanField(ui, "q");
+
+                        if (XposedHelpers.getBooleanField(cfg, "y") && !busy) {
+                            XposedHelpers.callMethod(ui, "s", zoom);
+                            if (!XposedHelpers.getBooleanField(ui, "n")) {
+                                XposedHelpers.callMethod(ui, "o", zoom, zoom);
+                            }
+                            param.setResult(Boolean.FALSE);
+                            return;
+                        }
+
+                        preClearOppositeLens(loader, ui, zoom);
+
+                        if (!wideOn() || zoom < MASTER_WIDE_CUTOFF || zoom >= ONE) return;
+                        // 0.865f <= zoom < 1.0f：接管原厂写死 1.0f 的区间，使其运行在主摄 rear_main 上。
+                        boolean menuEnabled = Boolean.TRUE.equals(XposedHelpers.callMethod(model, "q2"));
+                        boolean cfgSat = XposedHelpers.getBooleanField(cfg, "i");
+                        if (!menuEnabled) {
+                            if (cfgSat && allowUw) {
+                                XposedHelpers.callMethod(ui, "o", zoom, zoom);
+                                param.setResult(Boolean.TRUE);
+                            } else {
+                                param.setResult(Boolean.FALSE);
+                            }
+                            return;
+                        }
+                        XposedHelpers.callMethod(ui, "t", zoom);
+                        if (XposedHelpers.getBooleanField(cfg, "n")
+                                && isDataKeyOn(loader, "e")
+                                && !XposedHelpers.getBooleanField(ui, "n")
+                                && !busy) {
+                            XposedHelpers.setBooleanField(ui, "n", true);
+                            setDataKeyNotify(loader, "e", "off");
+                        }
+                        if (XposedHelpers.getBooleanField(cfg, "m") && cfgSat && allowUw
+                                && isDataKeyOn(loader, "b") && !busy) {
+                            if (feedback) XposedHelpers.callMethod(ui, "r", prev);
+                            setDataKeyNotify(loader, "b", "off");
+                            setDataKeySilent(loader, "m", Boolean.FALSE);
+                            XposedHelpers.callMethod(ui, "A0", zoom);
+                            XposedHelpers.callMethod(ui, "p", zoom, zoom, true, false);
+                            param.setResult(Boolean.TRUE);
+                            return;
+                        }
+                        // 已在主摄上（b=="off"）：不误开超广角，返回 false 让 SeekBar 走默认同镜头平滑更新。
+                        param.setResult(Boolean.FALSE);
+                    }
+                }));
+
+        // 5) 高像素单摄路由 d2.s(float)：修复原厂写死的 2.0f/3.0f 分段与 macro.closeup.none.sat.tele 依赖。
+        Log.guard(TAG, "master d2.s", () ->
+            XposedHelpers.findAndHookMethod(d2Class, "s", float.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!isMasterPresenter(param.thisObject)) return;
+                    Object ui = param.thisObject;
+                    float zoom = (Float) param.args[0];
+                    recordMasterTarget(ui, zoom, false);
+
+                    float wideCut = wideOn() ? MASTER_WIDE_CUTOFF : ONE;
+                    float teleCut = teleOn() ? MASTER_TELE_CUTOFF : MASTER_STOCK_TELE_CUTOFF;
+                    boolean wantUw = zoom < wideCut;
+                    boolean wantTele = !wantUw && zoom >= teleCut;
+                    boolean uwOn = isDataKeyOn(loader, "b");
+                    boolean teleOnNow = isDataKeyOn(loader, "e");
+                    boolean needSwitch = (uwOn != wantUw) || (teleOnNow != wantTele);
+
+                    Object model = XposedHelpers.getObjectField(ui, "H0");
+                    if (model != null) {
+                        XposedHelpers.callMethod(model, "R3", needSwitch);
+                    }
+                    if (!XposedHelpers.getBooleanField(ui, "n") && needSwitch) {
+                        if (wantUw) {
+                            if (teleOnNow) setDataKeySilent(loader, "e", "off");
+                            setDataKeyNotify(loader, "b", "on");
+                        } else if (wantTele) {
+                            if (uwOn) {
+                                setDataKeySilent(loader, "b", "off");
+                                setDataKeySilent(loader, "m", Boolean.FALSE);
+                            }
+                            setDataKeyNotify(loader, "e", "on");
+                        } else {
+                            if (uwOn && teleOnNow) {
+                                setDataKeySilent(loader, "e", "off");
+                                setDataKeySilent(loader, "m", Boolean.FALSE);
+                                setDataKeyNotify(loader, "b", "off");
+                            } else if (uwOn) {
+                                setDataKeySilent(loader, "m", Boolean.FALSE);
+                                setDataKeyNotify(loader, "b", "off");
+                            } else if (teleOnNow) {
+                                setDataKeyNotify(loader, "e", "off");
+                            }
+                        }
+                        XposedHelpers.setBooleanField(ui, "n", true);
+                        if (!loggedMasterRoute) {
+                            loggedMasterRoute = true;
+                            Log.i(TAG, "master d2.s route zoom=" + zoom
+                                + " uw=" + wantUw + " tele=" + wantTele);
+                        }
+                    }
+                    param.setResult(null);
+                }
+            }));
+
+        // 6) zl.g0.Q1(float, d) 与 d2.o0(int, float, boolean)：点击/外部变焦入口同步目标倍率并避免跨镜双切。
+        Log.guard(TAG, "master Q1/o0", () -> {
+            for (Method m : g0Class.getDeclaredMethods()) {
+                if (!"Q1".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length != 2 || pts[0] != float.class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isMasterModel(param.thisObject)) return;
+                        float zoom = (Float) param.args[0];
+                        Object ui = XposedHelpers.getObjectField(param.thisObject, "j");
+                        recordMasterTarget(ui, zoom, true);
+                        if (ui != null) preClearOppositeLens(loader, ui, zoom);
+                    }
+                });
+                break;
+            }
+            XposedHelpers.findAndHookMethod(d2Class, "o0",
+                int.class, float.class, boolean.class, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isMasterPresenter(param.thisObject)) return;
+                        float zoom = (Float) param.args[1];
+                        recordMasterTarget(param.thisObject, zoom, true);
+                        preClearOppositeLens(loader, param.thisObject, zoom);
+                    }
+                });
+        });
+
+        // 7) d2.q(FFZZZZ) 与 yl.f.i(F)：在 P1("ZOOM_CHANGE") 构建预览请求前实时同步 masterZoom，并清理 0.9x 的 yl.b.m。
+        Log.guard(TAG, "master zoom sync", () -> {
+            XposedHelpers.findAndHookMethod(d2Class, "q",
+                float.class, float.class, boolean.class, boolean.class, boolean.class, boolean.class,
+                new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isMasterPresenter(param.thisObject)) return;
+                        presenter = param.thisObject;
+                        float zoom = (Float) param.args[0];
+                        if (zoom > 0f) {
+                            masterZoom = zoom;
+                            masterTargetZoom = zoom;
+                            if (wideOn() && zoom >= MASTER_WIDE_CUTOFF && zoom < ONE
+                                    && !isDataKeyOn(loader, "b")) {
+                                setDataKeySilent(loader, "m", Boolean.FALSE);
+                            }
+                        }
+                    }
+                });
+            XposedHelpers.findAndHookMethod(ylfClass, "i", float.class, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!isMasterZoomMode(param.thisObject)) return;
+                    float zoom = (Float) param.args[0];
+                    if (zoom > 0f) masterZoom = zoom;
+                }
+            });
+        });
+
+        // 8) yl.f.g(float)：Non-SAT 物理单摄（cameraId=2 主摄原生 21mm=0.875x，cameraId=3 长焦原生 65mm=2.7x，
+        //    rear_wide 原生 16mm=0.6x）按当前激活物理镜头换算下发给 HAL CaptureRequest.CONTROL_ZOOM_RATIO 的相对倍率。
+        Log.guard(TAG, "master yl.f.g", () ->
+            XposedHelpers.findAndHookMethod(ylfClass, "g", float.class, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!isMasterZoomMode(param.thisObject)) return;
+                    float arg = (Float) param.args[0];
+                    if (arg <= 0f) return;
+                    boolean uwOn = isDataKeyOn(loader, "b");
+                    boolean teleOnNow = isDataKeyOn(loader, "e");
+                    float scaled = -1f;
+                    if (uwOn) {
+                        scaled = Math.max(ONE, arg / UW_RATIO);
+                    } else if (teleOnNow) {
+                        if (teleOn()) {
+                            scaled = Math.max(ONE, arg / TELE_RATIO);
+                        }
+                    } else if (wideOn()) {
+                        scaled = Math.max(ONE, arg / RATIO);
+                    }
+                    if (scaled >= ONE) {
+                        Object prev = param.getResult();
+                        param.setResult(scaled);
+                        if (!loggedMasterScale && Math.abs(scaled - ONE) > 1e-3f) {
+                            loggedMasterScale = true;
+                            Log.i(TAG, "master yl.f.g ui=" + arg + " -> hal=" + scaled
+                                + " (was " + prev + ", uw=" + uwOn + ", tele=" + teleOnNow + ")");
+                        }
+                    }
+                }
+            }));
+
+        // 9) 会话重建保档（zl.g0.g3 / zl.g0.s2 / zl.g0.a2 / d2.k）：
+        //    防止切镜头重建会话时 JPG MAX 的 s2() 把 0.875f 打回 1.0f、把 2.7f 打回 3.0f，
+        //    以及普通 JPG/RAW 的 a2()/g3() 把 <1.0f 的 0.875f 或超广角过渡段 0.8x 夹偏导致轮盘跳档。
+        Log.guard(TAG, "master session keep", () -> {
+            XposedHelpers.findAndHookMethod(g0Class, "g3", float.class, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!Boolean.FALSE.equals(param.getResult())) return;
+                    if (!isMasterModel(param.thisObject)) return;
+                    float v = (Float) param.args[0];
+                    boolean uwOn = isDataKeyOn(loader, "b");
+                    boolean teleOnNow = isDataKeyOn(loader, "e");
+                    if ((uwOn && wideOn() && v >= UW_RATIO && v < MASTER_WIDE_CUTOFF)
+                            || (!uwOn && !teleOnNow && wideOn()
+                                && v >= MASTER_WIDE_CUTOFF && v <= 1.05f)
+                            || (teleOnNow && teleOn() && v >= 2.60f && v <= 3.10f)) {
+                        param.setResult(Boolean.TRUE);
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(g0Class, "s2", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!masterZoomTouched || !isMasterModel(param.thisObject)) return;
+                    float restored = resolveMasterSessionZoom(loader, masterTargetZoom);
+                    if (restored > 0f) {
+                        param.setResult(Float.valueOf(restored));
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(g0Class, "a2", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!masterZoomTouched || !isMasterModel(param.thisObject)) return;
+                    float restored = resolveMasterSessionZoom(loader, masterTargetZoom);
+                    if (restored > 0f) {
+                        Object cur = param.getResult();
+                        if (!(cur instanceof Float) || Math.abs((Float) cur - restored) > 1e-3f) {
+                            param.setResult(restored);
+                            if (!loggedMasterSession) {
+                                loggedMasterSession = true;
+                                Log.i(TAG, "master a2 keep zoom " + cur + " -> " + restored);
+                            }
+                        }
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(d2Class, "k", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!masterZoomTouched || !isMasterPresenter(param.thisObject)) return;
+                    float restored = resolveMasterSessionZoom(loader, masterTargetZoom);
+                    if (restored <= 0f) return;
+                    try {
+                        float cur = XposedHelpers.getFloatField(param.thisObject, "i");
+                        boolean uwOn = isDataKeyOn(loader, "b");
+                        boolean teleOnNow = isDataKeyOn(loader, "e");
+                        if ((uwOn && Math.abs(cur - UW_RATIO) <= 1e-3f
+                                && restored > UW_RATIO + 5e-3f && restored < MASTER_WIDE_CUTOFF)
+                                || (!uwOn && !teleOnNow && Math.abs(cur - ONE) <= 1e-3f
+                                    && Math.abs(restored - RATIO) <= 0.03f)
+                                || (teleOnNow && Math.abs(cur - TELE_LABEL) <= 1e-3f
+                                    && Math.abs(restored - TELE_RATIO) <= 0.05f)) {
+                            XposedHelpers.setFloatField(param.thisObject, "i", restored);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        });
+    }
+
+    private static float resolveMasterSessionZoom(ClassLoader loader, float target) {
+        boolean uwOn = isDataKeyOn(loader, "b");
+        boolean teleOnNow = isDataKeyOn(loader, "e");
+        if (uwOn && wideOn() && target >= UW_RATIO && target < MASTER_WIDE_CUTOFF) {
+            return target;
+        }
+        if (!uwOn && !teleOnNow && wideOn()
+                && target >= MASTER_WIDE_CUTOFF && target < ONE) {
+            return target;
+        }
+        if (teleOnNow && teleOn() && target >= 2.60f && target < TELE_LABEL) {
+            return target;
+        }
+        return -1f;
+    }
+
+    private static void recordMasterTarget(Object ui, float zoom, boolean updateTap) {
+        if (ui != null) presenter = ui;
+        if (zoom > 0f) {
+            masterZoom = zoom;
+            masterTargetZoom = zoom;
+            masterZoomTouched = true;
+            if (updateTap) lastTap = zoom;
+        }
+    }
+
+    private static void preClearOppositeLens(ClassLoader loader, Object ui, float zoom) {
+        try {
+            if (XposedHelpers.getBooleanField(ui, "q")) return;
+        } catch (Throwable ignored) {
+            return;
+        }
+        float wideCut = wideOn() ? MASTER_WIDE_CUTOFF : ONE;
+        float teleCut = teleOn() ? MASTER_TELE_CUTOFF : MASTER_STOCK_TELE_CUTOFF;
+        if (zoom >= teleCut && !isDataKeyOn(loader, "e") && isDataKeyOn(loader, "b")) {
+            setDataKeySilent(loader, "b", "off");
+            setDataKeySilent(loader, "m", Boolean.FALSE);
+        } else if (zoom < wideCut && !isDataKeyOn(loader, "b") && isDataKeyOn(loader, "e")) {
+            setDataKeySilent(loader, "e", "off");
+        }
+    }
+
+    private static boolean isMasterPresenter(Object ui) {
+        if (ui == null || !local.jiege.hook.master.MasterM1Hook.active() || !on()) return false;
+        try {
+            return isMasterModel(XposedHelpers.getObjectField(ui, "H0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isMasterModel(Object model) {
+        if (model == null || !local.jiege.hook.master.MasterM1Hook.active() || !on()) return false;
+        try {
+            boolean front = Boolean.TRUE.equals(XposedHelpers.callMethod(model, "isFrontCamera"));
+            masterFront = front;
+            if (front) return false;
+            Object mode = XposedHelpers.callMethod(model, "getCurrentModeName");
+            if (mode == null) mode = XposedHelpers.callMethod(model, "getCameraMode");
+            return PRO_MODE.equals(mode);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isMasterZoomMode(Object zoomMode) {
+        if (zoomMode == null || !local.jiege.hook.master.MasterM1Hook.active() || !on()) return false;
+        try {
+            Object cfg = XposedHelpers.getObjectField(zoomMode, "j");
+            if (cfg == null) return false;
+            boolean front = XposedHelpers.getBooleanField(cfg, "C");
+            masterFront = front;
+            if (front) return false;
+            return PRO_MODE.equals(XposedHelpers.getObjectField(cfg, "U0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static float getPresenterUiZoom(Object ui) {
+        try {
+            Object model = XposedHelpers.getObjectField(ui, "H0");
+            Object state = XposedHelpers.getObjectField(model, "i");
+            return XposedHelpers.getFloatField(state, "i");
+        } catch (Throwable ignored) {
+            return -1f;
+        }
+    }
+
+    private static boolean isDataKeyOn(ClassLoader loader, String fieldName) {
+        try {
+            Class<?> dmClass = XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader);
+            Class<?> keyClass = XposedHelpers.findClass("yl.b", loader);
+            Object dm = XposedHelpers.callStaticMethod(dmClass, "getInstance");
+            Object key = XposedHelpers.getStaticObjectField(keyClass, fieldName);
+            return "on".equals(XposedHelpers.callMethod(dm, "b", key, "off"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void setDataKeyNotify(ClassLoader loader, String fieldName, Object value) {
+        try {
+            Class<?> dmClass = XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader);
+            Class<?> keyClass = XposedHelpers.findClass("yl.b", loader);
+            Object dm = XposedHelpers.callStaticMethod(dmClass, "getInstance");
+            Object key = XposedHelpers.getStaticObjectField(keyClass, fieldName);
+            XposedHelpers.callMethod(dm, "g", key, value);
+        } catch (Throwable error) {
+            Log.e(TAG, "master set key " + fieldName, error);
+        }
+    }
+
+    private static void setDataKeySilent(ClassLoader loader, String fieldName, Object value) {
+        try {
+            Class<?> dmClass = XposedHelpers.findClass("com.oplus.camera.data.DataManager", loader);
+            Class<?> keyClass = XposedHelpers.findClass("yl.b", loader);
+            Object dm = XposedHelpers.callStaticMethod(dmClass, "getInstance");
+            Object key = XposedHelpers.getStaticObjectField(keyClass, fieldName);
+            XposedHelpers.callMethod(dm, "h", key, value, false);
+        } catch (Throwable ignored) {
+        }
     }
 }

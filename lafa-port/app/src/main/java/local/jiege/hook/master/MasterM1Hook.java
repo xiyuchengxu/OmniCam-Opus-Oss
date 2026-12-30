@@ -92,6 +92,8 @@ public final class MasterM1Hook {
     private static boolean panelHooked;
     private static boolean filtersHooked;
     private static boolean formatsHooked;
+    private static boolean liveHooked;
+    private static boolean maxHooked;
 
     private MasterM1Hook() {}
 
@@ -109,6 +111,14 @@ public final class MasterM1Hook {
 
     static boolean masterPreview(String mode) {
         return TRACKER.masterPreview(mode);
+    }
+
+    public static boolean calibratedXpan(Object manager) {
+        return previewHooked && MasterPreview.calibratedXpan(manager);
+    }
+
+    static void onMaxConfigured(boolean max) {
+        if (!max) TRACKER.onMaxRouteCleared();
     }
 
     private static boolean matches(File file, String expected) {
@@ -134,17 +144,48 @@ public final class MasterM1Hook {
         }
     }
 
+    /** GT8 zoom also uses version-specific camera fields, independently of the Master switch. */
+    public static boolean compatibleCamera() {
+        return verifiedCamera || compatibleCamera(AndroidAppHelper.currentApplication());
+    }
+
     private static boolean compatibleCamera(Context context) {
         if (verifiedCamera) return true;
         if (context == null) return false;
         try {
             PackageInfo camera = context.getPackageManager().getPackageInfo(MasterBaseline.PROCESS, 0);
-            verifiedCamera = MasterBaseline.compatible(Build.MODEL, Build.DEVICE, Build.DISPLAY,
-                    camera.versionName, camera.getLongVersionCode());
+            if (MasterBaseline.compatible(Build.MODEL, Build.DEVICE, Build.DISPLAY,
+                    camera.versionName, camera.getLongVersionCode())) {
+                verifiedCamera = true;
+                cachedGate = null;
+            }
             return verifiedCamera;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    static void warmCamera(Object modeOrContext) {
+        if (verifiedCamera) return;
+        Context ctx = null;
+        if (modeOrContext instanceof Context direct) {
+            ctx = direct;
+        } else if (modeOrContext != null) {
+            try {
+                Object activity = XposedHelpers.getObjectField(modeOrContext, "Z0");
+                if (activity instanceof Context host) ctx = host;
+            } catch (Throwable ignored) {
+                // Non-BaseMode receiver or host mock without Z0 falls back to Application below.
+            }
+        }
+        if (ctx == null) {
+            try {
+                ctx = AndroidAppHelper.currentApplication();
+            } catch (Throwable ignored) {
+                // Host tests without Android runtime stay fail-closed.
+            }
+        }
+        compatibleCamera(ctx);
     }
 
     public static synchronized GateDecision refreshGate(boolean force) {
@@ -160,6 +201,7 @@ public final class MasterM1Hook {
         boolean hpOn = false;
         long requestedGeneration = 0;
         try {
+            if (force) Settings.reloadNow();
             settingOn = Settings.get(ModuleSettings.GT8_MASTER_M1_ENABLE);
             styleOn = Settings.get(ModuleSettings.GT8_MASTER_M1_STYLE_PANEL);
             popOn = Settings.get(ModuleSettings.POP_MODE);
@@ -199,6 +241,7 @@ public final class MasterM1Hook {
         if (next.active() != (prev != null && prev.active())) {
             Log.i(TAG, "gate transition -> active=" + next.active()
                     + " gen=" + next.generation() + " reason=" + next.reason());
+            if (maxHooked) Gt8JpgMax.onGate(next.active());
         }
         return next;
     }
@@ -251,6 +294,7 @@ public final class MasterM1Hook {
         optional("Master native looks", () -> Gt8MasterLooks.install(classLoader));
         filtersHooked = optional("Master filter presenters", () -> Gt8MasterFilters.install(classLoader));
         formatsHooked = optional("Master format safety", () -> Gt8MasterCapture.install(classLoader, TRACKER));
+        liveHooked = formatsHooked && optional("Master live photo", () -> Gt8MasterLive.install(classLoader));
         presetsHooked = optional("Master preset memory", () -> Gt8PresetBridge.install(classLoader));
         repairHooked = optional("Master preset list", () -> Gt8MasterExtras.installPresetRepair(classLoader));
         portraHooked = optional("Master Portra", () -> Gt8MasterExtras.install(classLoader));
@@ -292,6 +336,8 @@ public final class MasterM1Hook {
                         @Override protected void beforeHookedMethod(MethodHookParam p) {
                             if (p.args.length >= 2 && p.args[1] instanceof String to && !to.equals(p.args[0])) {
                                 TRACKER.onModeSwitch();
+                                Gt8JpgHdr.onModeSwitch();
+                                if (maxHooked) Gt8JpgMax.onModeSwitch();
                             }
                         }
                     }));
@@ -324,6 +370,11 @@ public final class MasterM1Hook {
                 }
             });
         });
+
+        // R9 JPG MAX is installed AFTER the APS route telemetry above. Xposed runs the later hook's
+        // afterHookedMethod first, so the telemetry sees the same route that the SDK will use.
+        maxHooked = optional("Master JPG MAX", () -> Gt8JpgMax.install(classLoader));
+        optional("Master JPEG ProXDR", () -> Gt8JpgHdr.install(classLoader));
 
         captureStartHooked = optional("CaptureProcessor.k telemetry", () -> {
             String name = "com.oplus.camera.module.processor.captureprocessor.CaptureProcessor";
@@ -368,7 +419,10 @@ public final class MasterM1Hook {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     if (p.hasThrowable() || !(p.getResult() instanceof byte[] bytes)) return;
                     UUID session = PICTURE_SESSIONS.remove(p.thisObject);
-                    if (session != null) TRACKER.onImageReceived(session, bytes);
+                    if (session != null && session.equals(TRACKER.pendingSession())) {
+                        TRACKER.onImageReceived(session, bytes);
+                        if (maxHooked) Gt8JpgMax.onCandidateJpeg(bytes);
+                    }
                 }
             });
             XposedBridge.hookMethod(received, new XC_MethodHook() {
@@ -502,6 +556,8 @@ public final class MasterM1Hook {
                 + "\n风格预设=" + Gt8PresetRecovery.status()
                 + "\n大师滤镜=" + (filtersHooked ? Gt8MasterFilters.status() : "接口未就绪")
                 + "\n大师格式=" + (formatsHooked ? Gt8MasterCapture.status() : "接口未就绪，请只用 JPG")
+                + "\nJPG MAX=" + (maxHooked ? Gt8JpgMax.status() : "接口未就绪")
+                + "\n大师实况=" + (liveHooked ? Gt8MasterLive.status() : "接口未就绪")
                 + "\n基础调节面板=" + (panelHooked ? MasterPanelLayout.status() : "接口未就绪")
                 + "\n大师取景校准=" + (previewHooked ? MasterPreview.status() : "接口未就绪");
     }

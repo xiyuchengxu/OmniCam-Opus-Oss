@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "native_hooks.h"
+#include "gr_tele.h"
 #include "pop_front_uhdr_graph.h"
 
 namespace {
@@ -60,6 +61,9 @@ std::atomic<bool> formatReady{false};
 std::atomic<bool> graphInstalled{false};
 std::atomic<bool> fullLmtReady{false};
 thread_local void *fullLmtData;
+std::atomic<bool> paramsBound{false};
+thread_local bool grFullTone;
+thread_local bool grMultiFrame;
 
 void *requestParams(void *data) {
     if (!data) return nullptr;
@@ -140,6 +144,33 @@ void getLmtParams(void *values, void *data, int stage) {
 }
 
 int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::string> &steps, int flags) {
+    // The full-size LMT can be called twice. Mark each job and size separately.
+    bool prepare = false;
+    if ((stage == 0 || stage == 1) && steps.size() == 1 && steps.front() == "lmt" &&
+            (grTeleFlags(data) & 8) != 0 && setParam) {
+        const char *key = stage == 0 ? "omnicam_gr_full_lmt" : "omnicam_gr_small_lmt";
+        if (void *params = requestParams(data)) {
+            try {
+                if (getParam(params, key).empty()) {
+                    setParam(params, key, "1");
+                    prepare = getParam(params, key) == "1";
+                }
+            } catch (...) { prepare = false; }
+        }
+    }
+    struct FrameScope {
+        bool old;
+        ~FrameScope() { grMultiFrame = old; }
+    } frame{std::exchange(grMultiFrame, prepare)};
+    // The GR graph runs LMT twice and once more on a small quick-view
+    // buffer. Only the final full-size vignette pass runs once per image.
+    if (stage == 0 && steps.size() == 1 && steps.front() == "vig" && grTeleFlags(data)) {
+        struct Restore {
+            bool old;
+            ~Restore() { grFullTone = old; }
+        } restore{std::exchange(grFullTone, true)};
+        return originalBasicToneProcess(tone, data, stage, steps, flags);
+    }
     if (fullLmtReady.load() && stage == 0 && steps.size() == 1 && steps.front() == "odt") {
         auto *params = requestParams(data);
         if (orderedHdr(params) && adjustedPalette(params)) {
@@ -268,6 +299,7 @@ void installProcessHooks(HookFunction hook) {
     algoBase = base;
     paramsVtable = reinterpret_cast<const void *>(base + 0x6e20b8 + 2 * sizeof(void *));
     getParam = reinterpret_cast<GetParam>(base + 0x2213e0);
+    paramsBound.store(true);
     setParam = reinterpret_cast<SetParam>(base + 0x22131c);
     if (hook(reinterpret_cast<void *>(base + kIpeImplOffset), reinterpret_cast<void *>(processIpe),
              reinterpret_cast<void **>(&originalProcess)) == 0) {
@@ -321,3 +353,33 @@ void installPopFrontUhdr(HookFunction hook) {
         }
     }
 }
+
+bool grParamsReady() { return paramsBound.load(); }
+
+// The camera may defer a job until another lens is already taking pictures.
+// Read this job's immutable APS parameters. Never use the last shutter's lens.
+int grTeleFlags(void *data) {
+    if (!data || !grParamsReady()) return 0;
+    const auto *a = static_cast<const unsigned char *>(data);
+    int32_t mode, logical, physical;
+    std::memcpy(&mode, a + 0x18, 4);
+    std::memcpy(&logical, a + 0x20, 4);
+    std::memcpy(&physical, a + 0x24, 4);
+    if (!gr_tele::frame(mode, logical, physical)) return 0;
+    auto *params = requestParams(data);
+    if (!params) return 0;
+    try {
+        const auto raw = getParam(params, "raw_value");
+        const auto id = getParam(params, "logic_camera_id");
+        const auto name = getParam(params, "case_algo_name");
+        const auto hdr = getParam(params, "ultra_hdr_enable");
+        if (raw != "none" || id != "4") return 0;
+        return 1 | (hdr == "1" ? 2 : 0) | (name == "ALGO_HYBRIDRAW_NIGHT" ? 4 : 0) |
+               (name == "ALGO_OFFLINE_MFNR" ? 8 : 0);
+    } catch (...) {
+        return 0;
+    }
+}
+bool grFullToneActive() { return grFullTone; }
+bool grMultiFrameActive() { return grMultiFrame; }
+bool grLmtReady() { return fullLmtReady.load() && grParamsReady() && setParam; }

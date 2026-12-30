@@ -33,6 +33,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     val m1Pending = store.masterBusy()
     val m1Enabled = store.get(ModuleSettings.GT8_MASTER_M1_ENABLE)
     val m1Lmt = store.get(ModuleSettings.GT8_MASTER_M1_PREVIEW_LMT)
+    var jpgMax by remember(store) { mutableStateOf(store.get(ModuleSettings.GT8_MASTER_JPG_MAX)) }
     var querying by remember { mutableStateOf(false) }
     var checkText by remember { mutableStateOf<String?>(null) }
     var m1StatusText by remember { mutableStateOf<String?>(null) }
@@ -147,7 +148,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     }
 
     UiGroup(
-        title = "大师模式（R8 实验）",
+        title = "大师模式（R21 实验）",
         footer = "沿用原厂「专业」入口，可与 POP、XPAN 和哈苏超清同时开启。切换时会停止相机，请先等照片保存完成。",
     ) {
         CouiSwitchRow(
@@ -182,13 +183,58 @@ internal fun MasterBaselineCard(store: SettingsStore) {
             )
             SettingSwitch(
                 store = store,
+                key = ModuleSettings.GT8_MASTER_JPG_HDR,
+                enabled = !busy,
+                title = "普通 JPG 的 ProXDR（实验）",
+                summary = "仅向大师普通 JPG 静态照片请求 HDR 增益图。实况、RAW 和 JPG MAX 不使用此开关。默认关闭。",
+                onChange = {
+                    lastReceipt = null
+                    m1StatusText = "普通 JPG 的 ProXDR 设置已更新，请重开相机"
+                },
+            )
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.GT8_MASTER_JPG_MAX,
+                enabled = !busy,
+                title = "大师 JPG MAX（实验）",
+                summary = "重开相机后点大师顶部的 JPG 选择 JPG MAX。默认使用 SDR。亮光下主摄与长焦可用高像素，暗光会自动降低分辨率。关闭前请先切回 JPG。",
+                onChange = {
+                    jpgMax = it
+                    lastReceipt = null
+                    m1StatusText = "JPG MAX 设置已更新，请重开相机后刷新回执"
+                },
+            )
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.GT8_MASTER_JPG_MAX_HDR,
+                enabled = !busy && jpgMax,
+                title = "JPG MAX 的 ProXDR（实验）",
+                summary = "仅在大师 JPG MAX 使用独立的亮度和色彩校正，并请求原厂 HDR 增益图。若亮度或颜色仍不自然，可关闭此项恢复 SDR。",
+                onChange = {
+                    lastReceipt = null
+                    m1StatusText = "ProXDR 设置已更新，请重开相机后刷新回执"
+                },
+            )
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.GT8_MASTER_LIVE,
+                enabled = !busy,
+                title = "大师实况照片（实验）",
+                summary = "重开相机后，点实况图标会切到普通 JPG，切到其他格式时暂停实况。快门白环消失后即可移动手机。",
+                onChange = {
+                    lastReceipt = null
+                    m1StatusText = "大师实况设置已更新，请重开相机后刷新回执"
+                },
+            )
+            SettingSwitch(
+                store = store,
                 key = ModuleSettings.GT8_MASTER_RAW_COMPAT,
                 enabled = !busy,
                 title = "大师 RAW 兼容（实验）",
-                summary = "默认关闭，请选 JPG。开启后尝试用超级 RAW 保存 DNG，仍可能保存失败。未收到匹配的存储回调时会阻止继续拍 RAW。已停用有闪退风险的 JPG MAX。",
+                summary = "普通 RAW 优先嵌入全分辨率预览，内存不足时降级。RAW MAX 使用本机 Super RAW，分辨率以实际输出为准。未收到匹配存储回调时会暂停后续 RAW。",
                 onChange = {
                     lastReceipt = null
-                    m1StatusText = "RAW 设置已更新，请重开相机后刷新回执"
+                    m1StatusText = "RAW / RAW MAX 设置已更新，请重开相机后刷新回执"
                 },
             )
         }
@@ -217,7 +263,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 onClick = if (busy) null else ({
                     val ok = runCatching {
                         val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
-                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R8", "GT8 M1 R8\n$receipt"))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R21", "GT8 M1 R21\n$receipt"))
                     }.isSuccess
                     if (!ok) Toast.makeText(context, "未能复制回执", Toast.LENGTH_SHORT).show()
                 }),

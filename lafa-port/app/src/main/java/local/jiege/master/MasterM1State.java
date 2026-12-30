@@ -316,11 +316,18 @@ public final class MasterM1State {
             jpgComplete = isJpegValid(bytes);
         }
 
+        public synchronized void onMaxRouteCleared() {
+            if ("master".equals(apsRoute)) {
+                apsRoute = "professional";
+            }
+        }
+
         public synchronized long serial() { return serial; }
         public synchronized UUID session() { return session; }
         public synchronized String factoryClass() { return factoryClass; }
         public synchronized String enteredClass() { return enteredClass; }
         public synchronized String apsRoute() { return mixedRoute ? null : apsRoute; }
+        public synchronized String currentApsRoute() { return apsRoute; }
         public synchronized int cameraId() { return mixedRoute ? -1 : cameraId; }
         public synchronized Float versionRead() { return versionRead; }
         public synchronized Boolean sdkV1() { return sdkV1; }

@@ -261,6 +261,11 @@ public final class ModuleSettings {
     public static final String GT8_MASTER_M1_PREVIEW_LMT = "gt8_master_v1_preview_lmt";
     /** Optional M1 sub-switch: enable factory Master style panel + Hasselblad orange shutter in M1. */
     public static final String GT8_MASTER_M1_STYLE_PANEL = "gt8_master_v1_style_panel";
+    /** R9 opt-in for Master JPG MAX (full-size QBC). Independent from RAW consent. */
+    public static final String GT8_MASTER_JPG_MAX = "gt8_master_jpg_max";
+    public static final String GT8_MASTER_JPG_MAX_HDR = "gt8_master_jpg_max_hdr";
+    public static final String GT8_MASTER_JPG_HDR = "gt8_master_jpg_hdr";
+    public static final String GT8_MASTER_LIVE = "gt8_master_live";
     /** Separate opt-in. Never reuse the old JPG MAX permission as RAW consent. */
     public static final String GT8_MASTER_RAW_COMPAT = "gt8_master_raw_compat";
 
@@ -306,6 +311,10 @@ public final class ModuleSettings {
             case GT8_MASTER_M1_PREVIEW_LMT:
             case GT8_MASTER_M1_STYLE_PANEL:
             case GT8_MASTER_RAW_COMPAT:
+            case GT8_MASTER_JPG_MAX:
+            case GT8_MASTER_JPG_MAX_HDR:
+            case GT8_MASTER_JPG_HDR:
+            case GT8_MASTER_LIVE:
             case SHUTTER_ALWAYS:
             case SHUTTER_KEEP_MEDIA:
             case SHUTTER_VOLUME_CUSTOM:

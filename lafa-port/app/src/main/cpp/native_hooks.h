@@ -85,6 +85,14 @@ void onLibraryLoadedForSoftLight(HookFunction hook, const char *name, void *hand
 void onLibraryLoadedForPopLightFlow(HookFunction hook, const char *name);
 void installPopFrontUhdr(HookFunction hook);
 
+// 7.006.424 capture params are bound by installPopFrontUhdr. Keep the
+// sensor and JPEG decision tied to the job on the calling APS thread.
+bool grParamsReady();
+int grTeleFlags(void *data);
+bool grFullToneActive();
+bool grMultiFrameActive();
+bool grLmtReady();
+
 // 21mm probe (wide21_probe.cpp): logs the APS crop helpers while files/jiege/wide21e exists.
 void installWide21Probe(HookFunction hook, void *handle);
 

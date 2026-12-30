@@ -203,11 +203,18 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // Experiment (marker files/jiege/wide21sat): open the camera at 0.875 so the 1x
                 // shortcut itself becomes the 21 mm stop. Needs the HAL handoff at 0.875 too.
                 Wide21Stop.installCamera(classLoader);
+                if (CAMERA.equals(param.processName)) {
+                    Log.guard("GT8Zoom", "GR zoom", () -> local.jiege.hook.gr.GrZoom.install(classLoader));
+                    Log.guard("GT8Zoom", "GR detail", () -> local.jiege.hook.gr.GrDetail.install(classLoader));
+                    Log.guard("GT8Review", "HDR thumbnail", () -> local.jiege.hook.preview.QuickReview.install(classLoader));
+                    Log.guard("GT8Zoom", "portrait selection",
+                            () -> local.jiege.hook.wide.PortraitZoom.install(classLoader));
+                }
                 if (!skip("no_hires")) Wide21HiRes.installCamera(classLoader);
                 // Read-only probe (marker files/jiege/wide21w): where the five shortcut focal
                 // lengths of the wheel come from. Changes nothing.
                 if (!skip("no_wheel")) Wide21Wheel.installCamera(classLoader);
-                ViewfinderHdr.installCamera();
+                ViewfinderHdr.installCamera(true);
                 ShutterSound.installCamera(classLoader);
                 ModeStateSplit.installCamera(classLoader);
                 // 理光 GR 预览读自己的 LMT 副本（第 82 轮 · C 步）。只重定向预览：成片走 native

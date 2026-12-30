@@ -108,7 +108,9 @@ class SettingsStore(context: Context) {
     }
 
     private fun save(editor: SharedPreferences.Editor) {
-        editor.apply()
+        if (!editor.commit()) {
+            Log.w("OmniCam", "Settings commit failed")
+        }
         AppRestart.stopCameraAfterSettingsSaved(preferences)
     }
 

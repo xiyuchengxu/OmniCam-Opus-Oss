@@ -44,14 +44,23 @@ public final class Settings {
         return preferences().getString(key, ModuleSettings.defaultString(key));
     }
 
+    /** Forces an immediate file-change check and reload, bypassing the 1 s hot-path throttle. */
+    public static synchronized void reloadNow() {
+        preferences(true);
+    }
+
     private static XSharedPreferences preferences() {
+        return preferences(false);
+    }
+
+    private static XSharedPreferences preferences(boolean force) {
         if (preferences == null) {
             preferences = new XSharedPreferences(MODULE_PACKAGE, ModuleSettings.FILE);
             checkedAt = SystemClock.elapsedRealtime();
             return preferences;
         }
         long now = SystemClock.elapsedRealtime();
-        if (now - checkedAt < CHECK_MS) return preferences;
+        if (!force && now - checkedAt < CHECK_MS) return preferences;
         checkedAt = now;
         try {
             if (preferences.hasFileChanged()) {

@@ -58,18 +58,26 @@ public final class Wide21HiRes {
     private static volatile boolean loggedTeleTag;
     private static volatile boolean loggedOneSevenTag;
     private static volatile boolean loggedCropOff;
+    private static volatile boolean loggedMasterCropOn;
+    private static volatile boolean loggedMasterCropOff;
+    private static volatile CaptureRequest.Key<Integer> cachedDisableCropKey;
+    private static volatile boolean disableCropKeyUnavailable;
 
     private Wide21HiRes() {}
 
     /**
-     * 功能总开关 + 当前处于「单摄原生档」模式。
+     * 功能总开关 + 当前处于「单摄原生档」（哈苏超清 / XPAN）或 GT8 Pro 后置大师模式。
      *
-     * <p>2026-11-18（Zeku 拍板）：大师模式改回 SAT 多摄融合，{@code Wide21Stop.nativeStops()}
-     * 只对哈苏超清为真，所以本类（只关数码裁切）在大师模式<b>自动停用</b>，
-     * 0.9× / 2.7× 交回 HAL 的 SAT 换镜头分界处理。
+     * <p>GT8 Pro 的大师模式运行在 Non-SAT 物理单摄架构（{@code master.mode.sat.support = 0}）：
+     * 物理主摄（{@code cameraId=2}）在 {@code CONTROL_ZOOM_RATIO=1.0f} 原生即 21mm 满幅，
+     * 物理长焦（{@code cameraId=3}）在 {@code CONTROL_ZOOM_RATIO=1.0f} 原生即 65mm 满幅；
+     * {@code Wide21Stop}（{@code yl.f.g}）按物理镜头换算下发 {@code 1x -> 1.142857f}（24mm）、
+     * {@code 3x -> 1.111111f}（72mm）、{@code 0.8x -> 1.333333f}（超广角平滑过渡），本类仅在
+     * {@code 0.9x} 与 {@code 2.7x} 满幅点档上置 {@code DisableZoomCrop=1}，其余倍率一律置 {@code 0}
+     * 且绝不覆盖已换算好的 {@code >= 1.0f} 物理 {@code CONTROL_ZOOM_RATIO}。
      */
     private static boolean armed() {
-        return Wide21Stop.enabled() && Wide21Stop.nativeStops();
+        return (Wide21Stop.enabled() && Wide21Stop.nativeStops()) || Wide21Stop.masterCropArmed();
     }
 
 
@@ -113,6 +121,10 @@ public final class Wide21HiRes {
         XposedBridge.hookAllMethods(builder, "build", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 if (!armed()) return;
+                if (Wide21Stop.masterCropArmed()) {
+                    applyMasterCrop(param.thisObject);
+                    return;
+                }
                 try {
                     float ratio = Wide21Stop.lastTap();
                     if (ratio <= 0f) ratio = Wide21Stop.currentZoom();
@@ -178,6 +190,55 @@ public final class Wide21HiRes {
                 }
             }
         });
+    }
+
+    private static void applyMasterCrop(Object builder) {
+        try {
+            float ratio = Wide21Stop.masterZoomRatio();
+            Object zoomObj = XposedHelpers.callMethod(
+                builder, "get", CaptureRequest.CONTROL_ZOOM_RATIO);
+            float reqZoom = zoomObj instanceof Float ? (Float) zoomObj : 1.0f;
+            boolean fullFrame = reqZoom <= 1.01f
+                && ((Wide21Stop.wideOn() && ratio >= 0.865f && ratio <= 0.895f)
+                    || (Wide21Stop.teleOn() && ratio >= 2.65f && ratio <= 2.74f));
+            CaptureRequest.Key<Integer> key = disableCropKey();
+            if (key == null) return;
+            if (fullFrame) {
+                if (zoomObj instanceof Float && reqZoom < 1.0f) {
+                    XposedHelpers.callMethod(
+                        builder, "set", CaptureRequest.CONTROL_ZOOM_RATIO, 1.0f);
+                }
+                XposedHelpers.callMethod(builder, "set", key, 1);
+                if (isStill(builder) && !loggedMasterCropOn) {
+                    loggedMasterCropOn = true;
+                    Log.i(TAG, "master DisableZoomCrop=1 at ratio=" + ratio
+                        + " halZoom=" + reqZoom);
+                }
+            } else {
+                XposedHelpers.callMethod(builder, "set", key, 0);
+                if (isStill(builder) && !loggedMasterCropOff) {
+                    loggedMasterCropOff = true;
+                    Log.i(TAG, "master DisableZoomCrop=0 at ratio=" + ratio
+                        + " halZoom=" + reqZoom);
+                }
+            }
+        } catch (Throwable error) {
+            Log.e(TAG, "master request tag", error);
+        }
+    }
+
+    private static CaptureRequest.Key<Integer> disableCropKey() {
+        if (disableCropKeyUnavailable) return null;
+        CaptureRequest.Key<Integer> key = cachedDisableCropKey;
+        if (key != null) return key;
+        try {
+            key = new CaptureRequest.Key<>(DISABLE_ZOOM_CROP, Integer.class);
+            cachedDisableCropKey = key;
+            return key;
+        } catch (Throwable ignored) {
+            disableCropKeyUnavailable = true;
+            return null;
+        }
     }
 
     private static int fullFrameFocal(float ratio, boolean wide, boolean tele, boolean hp17) {

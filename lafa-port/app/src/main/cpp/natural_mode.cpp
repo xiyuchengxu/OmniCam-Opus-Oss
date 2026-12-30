@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <camera/NdkCameraMetadataTags.h>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,8 @@
 #include <vector>
 
 #include "native_hooks.h"
+#include "master_sdr.h"
+#include "gr_tele.h"
 #include "xpan_limits.h"
 
 namespace {
@@ -546,6 +549,111 @@ constexpr char kXpanCompareHpMarker[] =
     "/data/user/0/com.oplus.camera/files/jiege/xpan_raw16_compare_hp";
 constexpr int kApsAiHighPixelCaptureMode = 28;
 
+// R9/R10: Master JPG MAX (capMode 33) shares the calibrated 50MP HybridRaw/HDRTransform path while
+// an active Master JPG MAX session is armed, restoring stock bytes immediately outside it.
+constexpr char kMasterJpgMaxMarker[] = "/data/user/0/com.oplus.camera/files/jiege/master_jpg_max";
+constexpr int32_t kApsMasterCaptureMode = 33;
+static std::atomic<bool> gMasterMaxHdrWanted{false};
+// Separate from the HDRTransform calibration above. Only a validated SDK
+// JPG MAX request may pass the mask through to the vendor JPEG/R encoder.
+static std::atomic<bool> gMasterGainMapReady{false};
+static std::atomic<bool> gMasterGainMapRequested{false};
+// Identify the active GR job on the APS worker, including delayed saves.
+// Keep the GR request independent of the module's Master/XPAN patch switches.
+constexpr int32_t kApsGrCaptureMode = 37;
+
+static std::atomic<bool> gGrGammaReady{false};
+// libBasicTonePhoto is first loaded between the shutter and the LMT pass.
+// Require the APS stage binding now and fall back after any known backend failure.
+static std::atomic<bool> gGrToneRejected{false};
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_local_jiege_hook_gr_GrZoom_nativeDetailReady(JNIEnv *, jclass) {
+    return gGrGammaReady.load() && grLmtReady() && !gGrToneRejected.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_local_jiege_hook_gr_GrZoom_nativeReady(JNIEnv *, jclass) {
+    return gGrGammaReady.load() && grParamsReady() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_gr_GrZoom_nativePreview(JNIEnv *env, jclass, jfloatArray cube, jboolean xpan) {
+    if (!cube || env->GetArrayLength(cube) != 64*64*64*3) return;
+    jfloat *rgb = env->GetFloatArrayElements(cube, nullptr);
+    if (!rgb) return;
+    master_sdr::lookPreview<64>(rgb, xpan == JNI_TRUE);
+    env->ReleaseFloatArrayElements(cube, rgb, 0);
+}
+
+inline bool isMasterMaxHdrActive() {
+    return gMasterMaxHdrWanted.load(std::memory_order_relaxed);
+}
+
+// HybridRaw's local mask is independent of the SDK's Ultra HDR flag on RMX5200.
+// Only the active Master JPG MAX session owns this SDR policy. An opt-in marker
+// alone is not a live request and must never affect other modes.
+using FillLocalHdr = void (*)(void *, void *, void *);
+static FillLocalHdr originalFillLocalHdr = nullptr;
+static FillLocalHdr originalFillLocalHdrV3 = nullptr;
+
+static bool masterMaxRequest(const void *data) {
+    if (!data || !isMasterMaxHdrActive()) return false;
+    int32_t mode;
+    std::memcpy(&mode, static_cast<const char *>(data) + 0x18, sizeof(mode));
+    return mode == kApsMasterCaptureMode;
+}
+
+// Mirror the vendor's local-HDR-off path after the native producer has finished.
+// Clear only the per-frame validity byte before the EXIF and file extenders read it.
+// The vendor still owns and releases all mask buffers.
+static void finishMasterSdr(void *data) {
+    if (!masterMaxRequest(data)) return;
+    uint8_t *local = nullptr;
+    std::memcpy(&local, static_cast<const char *>(data) + 0x8290, sizeof(local));
+    if (!local || !master_sdr::suppressMask(gMasterGainMapRequested.load(), local[0], local[1])) return;
+    local[0] = 0;
+    hookProbe("master-jpgmax SDR local mask disabled");
+}
+
+static void masterFillLocalHdr(void *data, void *frame, void *planes) {
+    originalFillLocalHdr(data, frame, planes);
+    finishMasterSdr(data);
+}
+
+static void masterFillLocalHdrV3(void *data, void *frame, void *planes) {
+    originalFillLocalHdrV3(data, frame, planes);
+    finishMasterSdr(data);
+}
+
+static bool knownLocalHdrLayout(void *handle, const char *symbol, uintptr_t offset,
+                                size_t page, size_t member, size_t store) {
+    auto *fn = static_cast<const uint8_t *>(dlsym(handle, symbol));
+    Dl_info info{};
+    if (!fn || !dladdr(fn, &info) || !info.dli_fbase ||
+        reinterpret_cast<uintptr_t>(fn) - reinterpret_cast<uintptr_t>(info.dli_fbase) != offset)
+        return false;
+    auto word = [fn](size_t at) {
+        uint32_t value;
+        std::memcpy(&value, fn + at, sizeof(value));
+        return value;
+    };
+    return word(page) == 0x91402019 && word(member) == 0xf9414b28 &&
+           word(store - 4) == 0xf9414b28 && word(store) == 0x39000109;
+}
+
+inline bool isGuardedProfHybridRaw(int32_t capMode) {
+    return (capMode == 34 && access(kXpanRawCaseMarker, F_OK) == 0) ||
+           (capMode == kApsMasterCaptureMode &&
+            (isMasterMaxHdrActive() || access(kMasterJpgMaxMarker, F_OK) == 0));
+}
+
+inline bool hasProfHybridRawMarker() {
+    return access(kXpanRawCaseMarker, F_OK) == 0 ||
+           isMasterMaxHdrActive() ||
+           access(kMasterJpgMaxMarker, F_OK) == 0;
+}
+
 // On lafa APS can decrypt the decision config before XPAN enters its session.
 // Default: remove XPAN's HQRAW branch at decrypt time, so XPAN falls through to the binning node
 // (fType 63). The only user switch is "放宽真 50MP": while it is on, XpanPort writes
@@ -751,7 +859,9 @@ struct XpanHdrSite {
     const char *symbol;
     uintptr_t offset;
     uint32_t original;
-    uint32_t patched;
+    uint32_t patchedXpan;
+    uint32_t patchedMaster;
+    uint32_t patchedBoth;
     const char *label;
 };
 
@@ -759,33 +869,37 @@ struct XpanHdrSite {
 // (RMX5200_17.0.2.300, libAlgoInterface.so sha256 4c05e556...); the 7.006.120 build had
 // hybridRawGetMetadataV3 +0x8088, doBasicToneProcessV1 +0x2f0c / +0x5988, everything else the
 // same. A layout drift is recovered by the unique-word scan in locateXpanHdrSite().
+// Master JPG MAX (capMode 33) keeps HybridRawImplPro50M (site5 stock), HDRTransformImpl::processMaster
+// cM="0" (site0/site3 stock), and Master BasicTone emCamMode=0 (site7/site8 stock), only zeroing
+// hdrTransformProcessSrc's #0xd8 (site1 -> 1:1 pass-through if algo 69 runs before BasicTone) and
+// lifting hybridRawGetMetadataV3's 3178 ceiling to 4095 (site6).
 static const XpanHdrSite kXpanHdrSites[] = {
     {"_ZN7android20hdrTransformRegisterEPNS_15AlgoProcessDataE", 0xd9c,
-     0xd2c008cb, 0xd2c0084b, "xpan hdrTransformRegister(odtOnly)"},
+     0xd2c008cb, 0xd2c0084b, 0xd2c008cb, 0xd2c0084b, "hdrTransformRegister(odtOnly)"},
     {"_ZN7android22hdrTransformProcessSrcEPNS_15AlgoProcessDataE", 0x18d4,
-     0xd280202b, 0xd280002b, "xpan hdrTransformProcessSrc(d8Mask)"},
+     0xd280202b, 0xd280002b, 0xd280200b, 0xd280000b, "hdrTransformProcessSrc(d8Mask)"},
     {"_ZN7android22hdrTransformProcessSrcEPNS_15AlgoProcessDataE", 0x1934,
-     0x1a9f3529, 0x52800029, "xpan hdrTransformProcessSrc(GammaEnable)"},
+     0x1a9f3529, 0x52800029, 0x1a9f3529, 0x52800029, "hdrTransformProcessSrc(GammaEnable)"},
     {"_ZN7android24hdrTransformProcessFinalEPNS_15AlgoProcessDataE", 0x1b7c,
-     0xd2c008cb, 0xd2c0084b, "xpan hdrTransformProcessFinal(GammaEnable)"},
+     0xd2c008cb, 0xd2c0084b, 0xd2c008cb, 0xd2c0084b, "hdrTransformProcessFinal(GammaEnable)"},
     {"_ZN7android22hdrTransformRefProcessEPNS_15AlgoProcessDataE", 0x1c5c,
-     0x7100093f, 0x7100053f, "xpan hdrTransformRefProcess(GammaEnable)"},
+     0x7100093f, 0x7100053f, 0x7100093f, 0x7100053f, "hdrTransformRefProcess(GammaEnable)"},
     {"_ZN7android24hybridRawProcessStageOneEPNS_15AlgoProcessDataE", 0x164,
-     0xf2c004c9, 0xf2c00449, "xpan hybridRawProcessStageOne(nonProf)"},
+     0xf2c004c9, 0xf2c00449, 0xf2c004c9, 0xf2c00449, "hybridRawProcessStageOne(nonProf)"},
     {"_ZN7android22hybridRawGetMetadataV3EPNS_15AlgoProcessDataEiP17HybridRawMetadata", 0x8118,
-     0xf2c004cb, 0xf2c0044b, "xpan hybridRawGetMetadataV3(nonProf)"},
+     0xf2c004cb, 0xf2c0044b, 0xf2c0048b, 0xf2c0040b, "hybridRawGetMetadataV3(nonProf)"},
     {"_ZN7android20doBasicToneProcessV1EPNS_15OCamBasicToneV1EPNS_15AlgoProcessDataEiRKNSt3__16vectorINS4_12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEENS9_ISB_EEEEi",
-     0x3028, 0xf2c00cc9, 0xf2c00c49, "xpan doBasicToneProcessV1(emCamMode)"},
+     0x3028, 0xf2c00cc9, 0xf2c00c49, 0xf2c00cc9, 0xf2c00c49, "doBasicToneProcessV1(emCamMode)"},
     {"_ZN7android20doBasicToneProcessV1EPNS_15OCamBasicToneV1EPNS_15AlgoProcessDataEiRKNSt3__16vectorINS4_12basic_stringIcNS4_11char_traitsIcEENS4_9allocatorIcEEEENS9_ISB_EEEEi",
-     0x4ad0, 0x72b18009, 0x72b08009, "xpan doBasicToneProcessV1(algo84)"},
+     0x4ad0, 0x72b18009, 0x72b08009, 0x72b18009, 0x72b08009, "doBasicToneProcessV1(algo84)"},
 };
 
 static constexpr size_t kXpanHdrSiteCount = sizeof(kXpanHdrSites) / sizeof(kXpanHdrSites[0]);
 
 static std::mutex gXpanHdrLock;
 static void *gXpanHdrHandle = nullptr;
-static bool gXpanHdrApplied = false;
-static bool gXpanHdrSiteApplied[kXpanHdrSiteCount] = {};
+static int gHdrActiveProfile = 0; // bit0 = xpan (34), bit1 = master JPG MAX (33)
+static uint32_t gHdrSiteWord[kXpanHdrSiteCount] = {};
 // Address each site was actually patched at (0 = never patched). Kept per site because an OTA can
 // move the instruction inside its function, so restoring has to use the address that was written.
 static uintptr_t gXpanHdrSiteAt[kXpanHdrSiteCount] = {};
@@ -832,10 +946,20 @@ static unsigned xpanHdrMask() {
     return static_cast<unsigned>(strtoul(buf, nullptr, 16));
 }
 
-// Applies (or removes) the sites the mask selects. Caller holds gXpanHdrLock.
-static void applyXpanHdrSitesLocked(bool apply) {
+static uint32_t desiredHdrWord(const XpanHdrSite &site, bool xpan, bool masterMax) {
+    if (xpan && masterMax) return site.patchedBoth;
+    if (masterMax) return site.patchedMaster;
+    if (xpan) return site.patchedXpan;
+    return site.original;
+}
+
+// Applies (or removes) the sites for the current (xpan, masterMax) state. Caller holds gXpanHdrLock.
+static void syncHdrSitesLocked() {
     if (!gXpanHdrHandle) return;
-    if (apply == gXpanHdrApplied) return;
+    const bool wantXpan = gXpanHdrWanted.load(std::memory_order_relaxed);
+    const bool wantMaster = gMasterMaxHdrWanted.load(std::memory_order_relaxed);
+    const int nextProfile = (wantXpan ? 1 : 0) | (wantMaster ? 2 : 0);
+    if (nextProfile == gHdrActiveProfile) return;
     const unsigned mask = xpanHdrMask();
     for (size_t index = 0; index < kXpanHdrSiteCount; ++index) {
         const XpanHdrSite &site = kXpanHdrSites[index];
@@ -845,18 +969,19 @@ static void applyXpanHdrSitesLocked(bool apply) {
             continue;
         }
         const uintptr_t nominal = reinterpret_cast<uintptr_t>(fn) + site.offset;
-        const bool want = apply && ((mask >> index) & 1u) != 0;
-        if (want && !gXpanHdrSiteApplied[index]) {
-            uintptr_t at = 0;
+        const bool siteEnabled = ((mask >> index) & 1u) != 0;
+        const uint32_t target = siteEnabled
+            ? desiredHdrWord(site, wantXpan, wantMaster)
+            : site.original;
+        const uint32_t current = gHdrSiteWord[index] ? gHdrSiteWord[index] : site.original;
+        if (target == current) continue;
+
+        uintptr_t at = gXpanHdrSiteAt[index];
+        if (!at) {
             if (!locateXpanHdrSite(nominal, site.original, &at)) {
-                // Log the mismatch exactly like before (the word found at the recorded offset), so an
-                // unpatched site stays visible in native_probe.log.
-                patchInsn32(nominal, site.original, site.patched, site.label, "PATCHED");
+                patchInsn32(nominal, site.original, target, site.label, "PATCHED");
                 continue;
             }
-            gXpanHdrSiteApplied[index] = patchInsn32(at, site.original, site.patched, site.label, "PATCHED");
-            if (!gXpanHdrSiteApplied[index]) continue;
-            gXpanHdrSiteAt[index] = at;
             if (at != nominal) {
                 char moved[160];
                 std::snprintf(moved, sizeof moved, "%s moved +0x%zx -> +0x%zx", site.label,
@@ -865,17 +990,22 @@ static void applyXpanHdrSitesLocked(bool apply) {
                 hookProbe(moved);
                 __android_log_print(ANDROID_LOG_INFO, kTag, "%s", moved);
             }
-        } else if (!want && gXpanHdrSiteApplied[index]) {
-            const uintptr_t at = gXpanHdrSiteAt[index] ? gXpanHdrSiteAt[index] : nominal;
-            patchInsn32(at, site.patched, site.original, site.label, "RESTORED");
-            gXpanHdrSiteApplied[index] = false;
-            gXpanHdrSiteAt[index] = 0;
+        }
+        const char *verb = (target == site.original) ? "RESTORED" : "PATCHED";
+        if (patchInsn32(at, current, target, site.label, verb)) {
+            if (target == site.original) {
+                gHdrSiteWord[index] = 0;
+                gXpanHdrSiteAt[index] = 0;
+            } else {
+                gHdrSiteWord[index] = target;
+                gXpanHdrSiteAt[index] = at;
+            }
         }
     }
-    gXpanHdrApplied = apply;
-    char msg[128];
-    std::snprintf(msg, sizeof msg, "xpan hdr transform patches %s (mask=0x%03x)",
-                  apply ? "on" : "off", mask);
+    gHdrActiveProfile = nextProfile;
+    char msg[160];
+    std::snprintf(msg, sizeof msg, "hdr transform patches xpan=%s masterMax=%s (mask=0x%03x)",
+                  wantXpan ? "on" : "off", wantMaster ? "on" : "off", mask);
     hookProbe(msg);
     __android_log_print(ANDROID_LOG_INFO, kTag, "%s", msg);
 }
@@ -883,23 +1013,46 @@ static void applyXpanHdrSitesLocked(bool apply) {
 // Called when libAlgoInterface is loaded: remember the handle and catch up with the current mode.
 void installXpanHdrTransform(void *handle) {
     if (!handle) return;
+    std::lock_guard<std::mutex> guard(gXpanHdrLock);
     gXpanHdrHandle = handle;
-    if (gXpanHdrWanted.load()) {
-        std::lock_guard<std::mutex> guard(gXpanHdrLock);
-        applyXpanHdrSitesLocked(true);
-    }
+    syncHdrSitesLocked();
 }
 
 // Called from XpanHdrGate on every camera mode change (true = XPAN is now the active mode).
 void setXpanHdrTransform(bool on) {
-    gXpanHdrWanted = on;
+    gXpanHdrWanted.store(on, std::memory_order_relaxed);
     std::lock_guard<std::mutex> guard(gXpanHdrLock);
-    applyXpanHdrSitesLocked(on);
+    syncHdrSitesLocked();
+}
+
+// Called from Gt8JpgMax only while Master JPG MAX is the active configured format in Master mode.
+void setMasterMaxHdrTransform(bool on) {
+    if (!on) gMasterGainMapRequested.store(false);
+    gMasterMaxHdrWanted.store(on, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> guard(gXpanHdrLock);
+    syncHdrSitesLocked();
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_local_jiege_hook_xpan_XpanHdrGate_nativeSetXpan(JNIEnv *, jclass, jboolean on) {
     setXpanHdrTransform(on == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_master_Gt8JpgMax_nativeSetMasterMax(JNIEnv *, jclass, jboolean on) {
+    setMasterMaxHdrTransform(on == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_local_jiege_hook_master_Gt8JpgMax_nativeGainMapReady(JNIEnv *, jclass) {
+    return gMasterGainMapReady.load() && isMasterMaxHdrActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_local_jiege_hook_master_Gt8JpgMax_nativeSetGainMap(JNIEnv *, jclass, jboolean on) {
+    const bool enable = on == JNI_TRUE && gMasterGainMapReady.load() && isMasterMaxHdrActive();
+    gMasterGainMapRequested.store(enable);
+    return enable ? JNI_TRUE : JNI_FALSE;
 }
 
 std::atomic<uintptr_t> gAlgoInterfaceBase{0};
@@ -964,6 +1117,34 @@ XpanGetApsMetadataFn xpanGetApsMetadata = nullptr;
 
 void logXpanSensorCalibration(const void *algoData, int index);
 
+// Non-uniform 257-point hardware knee X-axis (in [0..65535]) used by PostGamma::generateGamma
+// (libOPAlgoCamHybridRaw.so @ 0xc01654, table @ 0x6c1a34: 0..99 step 1, 99..5799 step 100,
+// 5799..65535 step ~597.36). Qualcomm CamX writes org.quic.camera.GammaData.OfflineGammaOutput
+// (256 uniform linear points k/256.0 for k=0..255 plus the extrapolated 257th endpoint at k=256)
+// into meta + 0xa170, so OfflineGammaOutput must be resampled at u = kMasterIpeKneeX[i] * 256/65535
+// before feeding PostGamma::generateGamma.
+static constexpr uint16_t kMasterIpeKneeX[257] = {
+        0,     1,     2,     3,     4,     5,     6,     7,     8,     9,    10,    11,    12,    13,    14,    15,
+       16,    17,    18,    19,    20,    21,    22,    23,    24,    25,    26,    27,    28,    29,    30,    31,
+       32,    33,    34,    35,    36,    37,    38,    39,    40,    41,    42,    43,    44,    45,    46,    47,
+       48,    49,    50,    51,    52,    53,    54,    55,    56,    57,    58,    59,    60,    61,    62,    63,
+       64,    65,    66,    67,    68,    69,    70,    71,    72,    73,    74,    75,    76,    77,    78,    79,
+       80,    81,    82,    83,    84,    85,    86,    87,    88,    89,    90,    91,    92,    93,    94,    95,
+       96,    97,    98,    99,   199,   299,   399,   499,   599,   699,   799,   899,   999,  1099,  1199,  1299,
+     1399,  1499,  1599,  1699,  1799,  1899,  1999,  2099,  2199,  2299,  2399,  2499,  2599,  2699,  2799,  2899,
+     2999,  3099,  3199,  3299,  3399,  3499,  3599,  3699,  3799,  3899,  3999,  4099,  4199,  4299,  4399,  4499,
+     4599,  4699,  4799,  4899,  4999,  5099,  5199,  5299,  5399,  5499,  5599,  5699,  5799,  6396,  6993,  7591,
+     8188,  8785,  9383,  9980, 10577, 11175, 11772, 12369, 12967, 13564, 14162, 14759, 15356, 15954, 16551, 17148,
+    17746, 18343, 18940, 19538, 20135, 20733, 21330, 21927, 22525, 23122, 23719, 24317, 24914, 25511, 26109, 26706,
+    27303, 27901, 28498, 29096, 29693, 30290, 30888, 31485, 32082, 32680, 33277, 33874, 34472, 35069, 35667, 36264,
+    36861, 37459, 38056, 38653, 39251, 39848, 40445, 41043, 41640, 42237, 42835, 43432, 44030, 44627, 45224, 45822,
+    46419, 47016, 47614, 48211, 48808, 49406, 50003, 50601, 51198, 51795, 52393, 52990, 53587, 54185, 54782, 55379,
+    55977, 56574, 57171, 57769, 58366, 58964, 59561, 60158, 60756, 61353, 61950, 62548, 63145, 63742, 64340, 64937,
+    65535
+};
+
+
+
 int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
     int ret = originalHybridRawGetMetaV3 ? originalHybridRawGetMetaV3(algoData, index, meta) : 0;
     if (ret == 0 && algoData && meta && index >= 0 && index < 16 && xpanGetApsMetadata &&
@@ -975,7 +1156,78 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
             logXpanSensorCalibration(algoData, index);
         }
     }
-    if (meta && access(kXpanRawCaseMarker, F_OK) == 0) {
+    const int32_t metaCapMode =
+        algoData ? *reinterpret_cast<const int32_t *>(static_cast<const char *>(algoData) + 0x18) : -1;
+    // The vendor JPEG/R pass also adjusts the base image.
+    int grRequest = metaCapMode == kApsGrCaptureMode ? grTeleFlags(algoData) : 0;
+    if (grRequest && ret == 0 && meta && index >= 0 && index < 16 && xpanGetApsMetadata) {
+        void *src = nullptr;
+        std::memcpy(&src, static_cast<const char *>(algoData) + 0xff8 + sizeof(src) * index, sizeof(src));
+        void *val = nullptr;
+        size_t count = 0;
+        if (src && xpanGetApsMetadata(src, ACAMERA_LENS_FOCAL_LENGTH, &val, &count) == 0 && count == 1 && val) {
+            float lens;
+            std::memcpy(&lens, val, sizeof lens);
+            if (!(lens > 15.2f && lens < 15.6f)) grRequest = 0;
+        }
+    }
+    const bool grTele = grRequest != 0;
+    if (ret == 0 && meta && (grTele || masterMaxRequest(algoData))) {
+        int32_t *gammaY = reinterpret_cast<int32_t *>(static_cast<char *>(meta) + 0xa170);
+        int32_t orig[257];
+        std::memcpy(orig, gammaY, sizeof(orig));
+        float drcGain;
+        std::memcpy(&drcGain, static_cast<const char *>(meta) + 0x90, sizeof(drcGain));
+        const bool hdr = grTele ? (grRequest & 2) != 0 : gMasterGainMapRequested.load();
+        const bool night = (grRequest & 4) != 0;
+        const float gain = grTele ? master_sdr::grLift(night) : master_sdr::baseGain(drcGain, hdr);
+        if (grTele) {
+            float wb[2];
+            auto *channels = static_cast<char *>(meta) + 0x74;
+            std::memcpy(wb, channels, sizeof wb);
+            if (wb[0] > 1.f && wb[0] < 4.f && wb[1] > 1.f && wb[1] < 4.f) {
+                wb[0] *= 0.947f;
+                wb[1] *= 1.055f;
+                std::memcpy(channels, wb, sizeof wb);
+            }
+        }
+        if (hdr) {
+            float matrix[9];
+            auto *ccm = static_cast<char *>(meta) + 0x13c;
+            std::memcpy(matrix, ccm, sizeof(matrix));
+            if (master_sdr::softenChroma(matrix)) std::memcpy(ccm, matrix, sizeof(matrix));
+        }
+        const bool supplied = orig[128] > 0 && orig[255] >= 1024;
+        if (supplied) {
+            // Ignore a capped extrapolated last knot and guard against a noisy tail.
+            orig[0] = 0;
+            for (int i = 1; i < 256; ++i) orig[i] = std::clamp(orig[i], orig[i - 1], 4095);
+            orig[256] = std::min(4095, 2 * orig[255] - orig[254]);
+        } else {
+            for (int i = 0; i <= 256; ++i) orig[i] = master_sdr::fallback(i);
+        }
+        for (int i = 0; i <= 256; ++i) {
+            const float u = static_cast<float>(kMasterIpeKneeX[i]) * (256.0f / 65535.0f);
+            const int j = std::min(static_cast<int>(u), 255);
+            const float y = orig[j] + (orig[j + 1] - orig[j]) * (u - j);
+            // GR has a different BasicTone pass. The MAX shoulder crushes midtones here.
+            gammaY[i] = grTele ? master_sdr::grTone(y, night) : master_sdr::tone(y, gain, hdr);
+        }
+        // Two initial zero samples select the vendor's overbright built-in
+        // gamma. Floor only those dark knots, below one 10-bit output step.
+        if (gammaY[1] == 0 && gammaY[2] == 0) {
+            for (int i = 2; i < 256 && gammaY[i] < 4; ++i) gammaY[i] = 4;
+        }
+        static std::atomic<unsigned> masterGammaLogged{0};
+        if (index == 0 && masterGammaLogged.fetch_add(1, std::memory_order_relaxed) < 12) {
+            char line[128];
+            std::snprintf(line, sizeof(line), "%s %s camx=%d drc=%.3f lift=%.3f",
+                          grTele ? "gr-tele" : "master-jpgmax", hdr ? "HDR" : "SDR", supplied, drcGain, gain);
+            hookProbe(line);
+        }
+        return ret;
+    }
+    if (meta && (access(kXpanRawCaseMarker, F_OK) == 0 || isGuardedProfHybridRaw(metaCapMode))) {
         if (ret == 0 && algoData &&
             *reinterpret_cast<const int32_t *>(static_cast<const char *>(algoData) + 0x18) == 34 &&
             access(kXpanRaw16ProbeMarker, F_OK) == 0) {
@@ -1034,12 +1286,13 @@ using HybridRawGetInitTypeV3Fn = int (*)(void *);
 HybridRawGetInitTypeV3Fn originalHybridRawGetInitTypeV3 = nullptr;
 
 int hookedHybridRawGetInitTypeV3(void *algoData) {
-    if (algoData && access(kXpanRawCaseMarker, F_OK) == 0) {
+    if (algoData) {
         int32_t *capPtr = reinterpret_cast<int32_t *>(static_cast<char *>(algoData) + 0x18);
-        if (*capPtr == 34) {
+        const int32_t saved = *capPtr;
+        if (saved == 34 && access(kXpanRawCaseMarker, F_OK) == 0) {
             *capPtr = 0;
             int ret = originalHybridRawGetInitTypeV3 ? originalHybridRawGetInitTypeV3(algoData) : 1;
-            *capPtr = 34;
+            *capPtr = saved;
             return ret;
         }
     }
@@ -1050,12 +1303,13 @@ using HybridRawGetCaptureModeV3Fn = int (*)(void *);
 HybridRawGetCaptureModeV3Fn originalHybridRawGetCaptureModeV3 = nullptr;
 
 int hookedHybridRawGetCaptureModeV3(void *algoData) {
-    if (algoData && access(kXpanRawCaseMarker, F_OK) == 0) {
+    if (algoData) {
         int32_t *capPtr = reinterpret_cast<int32_t *>(static_cast<char *>(algoData) + 0x18);
-        if (*capPtr == 34) {
+        const int32_t saved = *capPtr;
+        if (saved == 34 && access(kXpanRawCaseMarker, F_OK) == 0) {
             *capPtr = 0;
             int ret = originalHybridRawGetCaptureModeV3 ? originalHybridRawGetCaptureModeV3(algoData) : 1;
-            *capPtr = 34;
+            *capPtr = saved;
             return ret;
         }
     }
@@ -1084,13 +1338,13 @@ void *hookedGetOcamSegmentNode(void *mgr, const void *algoData) {
 int hookedOplusSegmentGetInfo(void *info) {
     gSegNodeMissing = false;
     int ret = originalOplusSegmentGetInfo ? originalOplusSegmentGetInfo(info) : -1;
-    if (gSegNodeMissing && info && access(kXpanRawCaseMarker, F_OK) == 0 &&
+    if (gSegNodeMissing && info && hasProfHybridRawMarker() &&
         originalOplusSegmentRegister) {
         void *algoData = *reinterpret_cast<void *const *>(static_cast<const char *>(info) + 0x20);
         if (algoData) {
             int32_t capMode =
                 *reinterpret_cast<const int32_t *>(static_cast<const char *>(algoData) + 0x18);
-            if (capMode == 34) {
+            if (isGuardedProfHybridRaw(capMode)) {
                 originalOplusSegmentRegister(algoData);
                 gSegNodeMissing = false;
                 ret = originalOplusSegmentGetInfo ? originalOplusSegmentGetInfo(info) : ret;
@@ -1133,7 +1387,7 @@ int hookedCropResizeTwoStep(void *self, void *inBuf, void *outBuf, void *inParam
                               float f0, float f1, float f2, float f3, float f4,
                               const void *hdrRect, const void *hdrSize1, const void *hdrSize2,
                               bool b1, bool b2, int i) {
-    if (b1 && inParams && access(kXpanRawCaseMarker, F_OK) == 0) {
+    if (b1 && inParams && hasProfHybridRawMarker()) {
         const char *p = static_cast<const char *>(inParams);
         static const size_t kOffsets[] = {0x128, 0x1d0, 0x908, 0x918, 0x920, 0x928};
         for (size_t off : kOffsets) {
@@ -1190,25 +1444,29 @@ public:
         char line[1024];
         while (std::fgets(line, sizeof(line), maps)) {
             unsigned long begin, end;
-            char permission;
-            if (std::sscanf(line, "%lx-%lx %c", &begin, &end, &permission) == 3 && permission == 'r') {
-                ranges.push_back({begin, end});
+            char readFlag, writeFlag;
+            if (std::sscanf(line, "%lx-%lx %c%c", &begin, &end, &readFlag, &writeFlag) == 4 && readFlag == 'r') {
+                ranges.push_back({begin, end, writeFlag == 'w'});
             }
         }
         std::fclose(maps);
     }
 
-    template <typename T>
-    bool read(uintptr_t address, T &value) const {
+    bool mapped(uintptr_t address, size_t size, bool write) const {
         constexpr uintptr_t kUntaggedAddress = 0x00ffffffffffffff;
         address &= kUntaggedAddress;
         const auto match = std::lower_bound(ranges.begin(), ranges.end(), address,
                                             [](const Range &range, uintptr_t addr) {
                                                 return range.end <= addr;
                                             });
-        if (match == ranges.end() || match->begin > address || match->end - address < sizeof(value)) {
-            return false;
-        }
+        return match != ranges.end() && match->begin <= address && match->end - address >= size
+                && (!write || match->writable);
+    }
+
+    template <typename T>
+    bool read(uintptr_t address, T &value) const {
+        address &= 0x00ffffffffffffff;
+        if (!mapped(address, sizeof(value), false)) return false;
         std::memcpy(&value, reinterpret_cast<const void *>(address), sizeof(value));
         return true;
     }
@@ -1217,6 +1475,7 @@ private:
     struct Range {
         uintptr_t begin;
         uintptr_t end;
+        bool writable;
     };
     std::vector<Range> ranges;
 };
@@ -1417,13 +1676,44 @@ void logXpanBasicToneImage(const XpanReadableMemory &memory, const char *stage, 
     logXpanColor(memory, stage, planes);
 }
 
+static bool processGrTele(const void *output, bool prepare) {
+    if (!output) return false;
+    const XpanReadableMemory memory;
+    const auto addr = reinterpret_cast<uintptr_t>(output);
+    HybridRawImageGeometry geo{};
+    uintptr_t y = 0, uv = 0;
+    int strideUV = 0;
+    if (!memory.read(addr + 0x1c, geo) || geo.format != 9
+            || !memory.read(addr + 0x38, y) || !memory.read(addr + 0x58, uv)
+            || !memory.read(addr + 0x48, strideUV) || !y || !uv || ((y | uv) & 1)
+            || geo.width < 960 || geo.height < 960 || geo.width > 4096 || geo.height > 4096
+            || geo.stride != geo.width * 2 || strideUV != geo.stride) return false;
+    const size_t bytes = static_cast<size_t>(geo.stride)*geo.height;
+    if (!memory.mapped(y, bytes, true) || !memory.mapped(uv, bytes/2, true)
+            || (uv < y + bytes && y < uv + bytes/2)) return false;
+    const auto operation = prepare ? gr_tele::prepare : gr_tele::finish;
+    return operation(reinterpret_cast<uint16_t *>(y), reinterpret_cast<uint16_t *>(uv),
+                           geo.width, geo.height, geo.stride/2, strideUV/2);
+}
+
 template <int Backend>
 struct XpanBasicToneProbe {
     using ProcessFn = int (*)(void *, const void *const *, void *, void *, void *);
     static inline ProcessFn original = nullptr;
 
     static int call(void *self, const void *const *input, void *output, void *params, void *buffers) {
-        if (!gXpanRaw16Probe) return original(self, input, output, params, buffers);
+        if (!gXpanRaw16Probe) {
+            if (Backend == 0 && grMultiFrameActive() && input)
+                processGrTele(*input, true);
+            const int result = original(self, input, output, params, buffers);
+            if (result == 0 && Backend == 0 && grFullToneActive()) {
+                const bool applied = processGrTele(output, false);
+                static std::atomic<unsigned> logged{0};
+                if (logged.fetch_add(1, std::memory_order_relaxed) < 6)
+                    hookProbe(applied ? "gr detail applied" : "gr detail skipped");
+            }
+            return result;
+        }
         {
             const XpanReadableMemory memory;
             const void *firstImage = nullptr;
@@ -1443,6 +1733,7 @@ struct XpanBasicToneProbe {
         if (!original) {
             hookExport(hook, handle, "_Z12processImagePvP10InputImageP5ImageS_S_",
                        reinterpret_cast<void *>(call), reinterpret_cast<void **>(&original), kTag);
+            if (Backend == 0) gGrToneRejected.store(!original);
         }
     }
 };
@@ -2029,7 +2320,7 @@ int hookedStage1PostProcClProcess(void *self, const void *inBuf, void *outBuf, v
     // following ->getStride() is the SIGSEGV at 0x18 (thread g_n0, x2/x3 = 1024x768). Passing the
     // tables here is exactly what a preceding normal photo used to do by leaving its static
     // tables behind, which is why XPAN only crashed on a cold session.
-    if (access(kXpanRawCaseMarker, F_OK) == 0) {
+    if (hasProfHybridRawMarker()) {
         bool substitutedFace = false;
         bool substitutedSky = false;
         const bool faceMissing = faceMask == nullptr;
@@ -2081,7 +2372,7 @@ int hookedHybridRawStageOneRawAlign(void *algoData) {
     }
     int32_t capMode =
         algoData ? *reinterpret_cast<const int32_t *>(static_cast<const char *>(algoData) + 0x18) : -1;
-    if (capMode == 34 && access(kXpanRawCaseMarker, F_OK) == 0 && ret == 0 &&
+    if (isGuardedProfHybridRaw(capMode) && ret == 0 &&
         originalHybridRawInitRemapTable) {
         // capMode 34 returns from hybridRawProcessProfStageOneRawAlign before the stock code
         // allocates these two tables, so XPAN fills them for the vendor's own readers. This alone
@@ -2114,8 +2405,8 @@ int hookedHybridRawStageOneRawAlign(void *algoData) {
 int hookedHybridRawStageOne(void *algoData) {
     const int32_t capMode =
         algoData ? *reinterpret_cast<const int32_t *>(static_cast<const char *>(algoData) + 0x18) : -1;
-    if (algoData && access(kXpanRawCaseMarker, F_OK) == 0) {
-        if (capMode == 34) {
+    if (algoData && isGuardedProfHybridRaw(capMode)) {
+        {
             if (originalOplusSegmentProcess) {
                 void *segRes =
                     *reinterpret_cast<void *const *>(static_cast<const char *>(algoData) + 0x8678);
@@ -2138,7 +2429,9 @@ int hookedHybridRawStageOne(void *algoData) {
 
 void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle) {
     if (!name) return;
-    if (std::strstr(name, "libBasicTonePhoto") && access(kXpanRaw16ProbeMarker, F_OK) == 0) {
+    if (std::strstr(name, "libBasicTonePhoto.so") && isLafaModel()) {
+        XpanBasicToneProbe<0>::install(hook, handle);
+    } else if (std::strstr(name, "libBasicTonePhoto") && access(kXpanRaw16ProbeMarker, F_OK) == 0) {
         if (std::strstr(name, "libBasicTonePhotoX9.so")) XpanBasicToneProbe<9>::install(hook, handle);
         if (std::strstr(name, "libBasicTonePhotoX10.so")) XpanBasicToneProbe<10>::install(hook, handle);
         if (std::strstr(name, "libBasicTonePhoto.so") &&
@@ -2209,6 +2502,16 @@ void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle
     if (std::strstr(name, "libAlgoInterface.so")) {
         installApsProbe(hook, handle);
         installXpanHdrTransform(handle);
+        constexpr auto fill = "_ZN7android18fillHrLocalHDRDataEPNS_15AlgoProcessDataEPvP15ApsBufferPlanes";
+        constexpr auto fillV3 = "_ZN7android20fillHrLocalHDRDataV3EPNS_15AlgoProcessDataEPvP15ApsBufferPlanes";
+        if (!originalFillLocalHdr && knownLocalHdrLayout(handle, fill, 0x1f03e28, 0x28, 0x44, 0x2c80)) {
+            hookExport(hook, handle, fill, reinterpret_cast<void *>(masterFillLocalHdr),
+                       reinterpret_cast<void **>(&originalFillLocalHdr), kTag);
+        }
+        if (!originalFillLocalHdrV3 && knownLocalHdrLayout(handle, fillV3, 0x1f578f8, 0x2c, 0x48, 0x2f98)) {
+            hookExport(hook, handle, fillV3, reinterpret_cast<void *>(masterFillLocalHdrV3),
+                       reinterpret_cast<void **>(&originalFillLocalHdrV3), kTag);
+        }
         installPopSdrBasicTonePatch(handle);
         if (access(kXpanRaw16ProbeMarker, F_OK) == 0) {
             if (!originalCopyZslMeta) {
@@ -2229,6 +2532,8 @@ void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle
                        reinterpret_cast<void *>(hookedHybridRawGetMetaV3),
                        reinterpret_cast<void **>(&originalHybridRawGetMetaV3), kTag);
         }
+        gGrGammaReady.store(originalHybridRawGetMetaV3 != nullptr);
+        gMasterGainMapReady.store(originalFillLocalHdr && originalFillLocalHdrV3 && originalHybridRawGetMetaV3);
         if (!originalHybridRawGetInitTypeV3) {
             hookExport(hook, handle,
                        "_ZN7android22hybridrawGetInitTypeV3EPNS_15AlgoProcessDataE",
@@ -2326,7 +2631,7 @@ void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle
         }
     }
     if (std::strstr(name, "libAlgoProcess.so")) {
-        if (!xpanGetApsMetadata && isLafaModel() && access(kXpanRaw16ProbeMarker, F_OK) == 0) {
+        if (!xpanGetApsMetadata && isLafaModel()) {
             xpanGetApsMetadata = reinterpret_cast<XpanGetApsMetadataFn>(
                 dlsym(handle, "_ZN7android11APSMetadata11getMetadataEP15camera_metadataiPPvPm"));
         }
