@@ -1,5 +1,6 @@
 // C++17, host or NDK. Synthetic sensor data only, no camera permissions.
 #include "../../../app/src/main/cpp/gr_texture_core.h"
+#include "../../../app/src/main/cpp/gr_tele.h"
 
 #include <array>
 #include <cassert>
@@ -16,6 +17,28 @@ static_assert(shared(0, 32, 16) == 0 && shared(32, 0, 16) == 0);
 static_assert(shared(15, -15, 16) == 0 && shared(-32, 20, 16) == 0);
 static_assert(shared(36, 36, 16) == 36 && shared(-36, -36, 16) == -36);
 static_assert(shared(4, 4, 16) < 4 && shared(25, 25, 16) == 25);
+
+void toneTest(bool high) {
+    constexpr int w = 32, h = 32, pitch = w + 4;
+    Luma y(pitch*h, 0xffff), uv(pitch*h/2, 0xffff);
+    for (int i = 0; i < w*h; ++i) y[i/w*pitch+i%w] = i;
+    for (int i = 0; i < w*h/2; ++i) uv[i/w*pitch+i%w] = (i*2) % 1024;
+    uv[0] = uv[1] = 512;
+    const auto before = y;
+    uv[pitch+2] = 4096;
+    assert(!gr_tele::prepare(y.data(),uv.data(),w,h,pitch,pitch,high) && y == before);
+    uv[pitch+2] = 0;
+    assert(gr_tele::prepare(y.data(),uv.data(),w,h,pitch,pitch,high));
+    if (high) assert(uv[0] == 512 && uv[1] == 512);
+    for (int i = 0; i < pitch*h; ++i) {
+        if (i%pitch >= w) {
+            assert(y[i] == 0xffff && (i >= pitch*h/2 || uv[i] == 0xffff));
+        } else {
+            assert(y[i] == gr_tele::luma(before[i],high));
+            if (i < pitch*h/2) assert(uv[i] <= 1023);
+        }
+    }
+}
 
 void bandsTest() {
     // Both signs of the fractional offset must sample the same centre.
@@ -132,6 +155,8 @@ void test(Layout geometry) {
 } // namespace
 
 int main() {
+    toneTest(false);
+    toneTest(true);
     bandsTest();
     assert(!(Layout{0, std::numeric_limits<float>::quiet_NaN()}.valid(4096, 3072)));
     assert(!(Layout{90, 1.f}.valid(4096, 3072)));

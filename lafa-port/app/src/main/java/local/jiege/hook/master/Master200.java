@@ -39,6 +39,18 @@ final class Master200 {
                 && !list.contains("aps_algo_super_raw");
     }
 
+    static boolean is200Output(int width, int height) {
+        return width == 16384 && height == 12288;
+    }
+
+    // Same high-pixel bit as the OEM High Pixel mode. Gallery independently
+    // checks the image dimensions before it offers its 16K badge.
+    static long photoFlags(long flags, String mode, String format, String lens, int feature, int count) {
+        if (!"professional_mode".equals(mode) || !"jpg_max".equals(format) || !"rear_tele".equals(lens)
+                || feature != 60 || count != 4) return flags;
+        return flags | 0x2000L;
+    }
+
     static boolean supportsCrop(int width, int height) {
         return width > 0 && height > 0 && 3L * width == 4L * height;
     }
@@ -46,6 +58,7 @@ final class Master200 {
     static void bind(Object master) {
         if (!enabled) return;
         try {
+            MasterProcessing.bind(master);
             if (XposedHelpers.getObjectField(master, "Z0") instanceof Activity activity && host.get() != activity) {
                 large = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false);
                 host = new WeakReference<>(activity);
@@ -55,9 +68,10 @@ final class Master200 {
 
     static void reset() {
         tele = false;
+        MasterProcessing.cancel();
     }
 
-    private static boolean active() {
+    static boolean active() {
         return enabled && tele && MasterM1Hook.masterEntered() && Gt8JpgMax.maxPath();
     }
 
@@ -109,7 +123,9 @@ final class Master200 {
                     if (match && a != null) a.runOnUiThread(() -> attach(a));
                     return;
                 }
-                if (!match || !"before_take_picture".equals(p.args[3]) || !active()
+                if (!"before_take_picture".equals(p.args[3])) return;
+                MasterProcessing.captureSize(0, 0);
+                if (!match || !active()
                         || number(tag, "mApsDecisionFeatureType") != 60 || number(tag, "mRequestNum") != 4)
                     return;
                 // Capture the choice on this job and preserve non-4:3 crops.
@@ -117,10 +133,38 @@ final class Master200 {
                 if (!(crop instanceof Size s) || !supportsCrop(s.getWidth(), s.getHeight())) return;
                 Size size = large ? new Size(16384, 12288) : new Size(8192, 6144);
                 XposedHelpers.setObjectField(tag, "mFullSizeCrop", size);
+                MasterProcessing.captureSize(size.getWidth(), size.getHeight());
                 Log.i("GT8JpgMax", "tele output " + size);
             }
         }).isEmpty()) throw new NoSuchMethodException("createRequestTag");
         enabled = true;
+        Log.optionalGuard("GT8JpgMax", "16K flag", () -> installPhotoFlag(loader, sdk));
+    }
+
+    private static void installPhotoFlag(ClassLoader loader, String sdk) throws ReflectiveOperationException {
+        Class<?> request = loader.loadClass(sdk + "common.util.CameraRequestTag");
+        Class<?> base = loader.loadClass(sdk + "producer.mode.BaseMode");
+        var update = base.getDeclaredMethod("updateCaptureRequestTag",
+                loader.loadClass(sdk + "metadata.parameter.PreviewParameter$Builder"), request, String.class);
+        if (request.getDeclaredField("mExif").getType() != long.class || update.getReturnType() != void.class)
+            throw new NoSuchFieldException("mExif");
+        // BaseMode copies KEY_PICTURE_EXIF_FLAG over mExif after createRequestTag.
+        // Merge at the end of that copy. Never mutate the shared preview parameters.
+        XposedBridge.hookMethod(update, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                Object tag = p.args[1];
+                if (p.hasThrowable() || tag == null) return;
+                if (!(XposedHelpers.getObjectField(tag, "mFullSizeCrop") instanceof Size crop)
+                        || !is200Output(crop.getWidth(), crop.getHeight())) return;
+                long flags = XposedHelpers.getLongField(tag, "mExif");
+                long marked = photoFlags(flags,
+                        (String) XposedHelpers.getObjectField(tag, "mCaptureMode"),
+                        (String) XposedHelpers.getObjectField(tag, "mRawValue"),
+                        (String) XposedHelpers.getObjectField(tag, "mCameraType"),
+                        number(tag, "mApsDecisionFeatureType"), number(tag, "mRequestNum"));
+                if (marked != flags) XposedHelpers.setLongField(tag, "mExif", marked);
+            }
+        });
     }
 
     static void attach(Activity a) {

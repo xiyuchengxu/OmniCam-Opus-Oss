@@ -109,8 +109,13 @@ inline bool valid(const uint16_t *y, const uint16_t *uv, int width, int height, 
 
 // The offline processor already emits a display-referred 10-bit image.
 // Give the GR look headroom before it clips bright colours at the first LMT.
-constexpr int luma(int y) {
-    return (y * 157 + std::min(y, 1023 - y) * 18 + 128) / 256;
+// The six-frame path needs its existing shadow contrast. Roll off above
+// the toe and round once to keep neighbouring input levels in order.
+// Full-resolution remosaic comes in with a separate black/white range.
+constexpr int luma(int y, bool high = false) {
+    const int mid = std::min(y, 1023-y);
+    if (high) return (124*y + 23*mid + 128) / 256;
+    return (157*y + 18*mid - 48*std::max(0, y-400) + 128) / 256;
 }
 constexpr int cbTone(int cb) {
     return 512 + (cb - 512) * (cb < 512 ? 112 : 132) / 256;
@@ -119,22 +124,105 @@ constexpr int crTone(int cb, int cr) {
     const int amber = std::clamp((512 - cb) * 2 - (cr - 512), 0, 72);
     return 512 + (cr - 512) * (cr > 512 ? 110 - amber/4 : 132) / 256;
 }
-inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch) {
-    if (!valid(y, uv, width, height, pitch, uvPitch)) return false;
-    for (int row = 0; row < height; ++row) {
-        auto *line = y + row * pitch;
-        for (int col = 0; col < width; ++col) line[col] = luma(line[col]);
+
+// The tele ISP feeds display-referred warm colours to a look designed for
+// a flatter input. Keep green and blue above the steep toe of the GR LUT.
+// Use the hue before the LUT: afterwards orange and red can be indistinguishable.
+struct Lift { float r, g, b; };
+constexpr float ramp(float x) {
+    x = std::clamp(x, 0.f, 1.f);
+    return x*x*(3.f-2.f*x);
+}
+constexpr Lift warmInput(float r, float g, float b) {
+    const float span = r-b;
+    if (span <= .12f || r <= g || g <= b) return {};
+    const float hue = (g-b)/span;
+    const float w = ramp((hue-.10f)/.23f) * ramp((.84f-hue)/.44f)
+                  * ramp((span-.12f)/.22f) * ramp((span/r-.35f)/.32f);
+    // Fade only the lift near white. Disabling chroma correction as red
+    // approaches clipping would turn a bright orange gradient back to red.
+    const float light = .19f * std::min(1.f-r, span);
+    return {w*light, w*(light+.47f*(r-g)), w*(light+.39f*span)};
+}
+
+// Neutral GR preview occasionally loses a few red levels on pale surfaces.
+// Reduce only the cyan component, by at most 7/255, without crossing grey.
+constexpr float restoreRed(float r, float g, float b) {
+    const float low = std::min(g,b), span = std::max(g,b)-r;
+    if (r >= low || span >= .16f || low <= .25f) return r;
+    return r + std::min(.70f*(low-r), 7.f/255.f)
+             * ramp((.16f-span)/.09f) * ramp((low-.25f)/.22f);
+}
+
+// Sample the existing styled cube at adjusted input coordinates. Every
+// offset is non-negative, so ascending traversal reads only untouched nodes.
+template<int N> constexpr void prepareLook(float *cube, bool neutralPalette) {
+    static_assert(N >= 2);
+    for (int b = 0; b < N; ++b) for (int g = b+1; g < N; ++g) for (int r = g+1; r < N; ++r) {
+        const auto d = warmInput(float(r)/(N-1), float(g)/(N-1), float(b)/(N-1));
+        if (d.g <= 0.f) continue;
+        const float x = std::min(r+d.r*(N-1),float(N-1));
+        const float y = std::min(g+d.g*(N-1),float(N-1));
+        const float z = std::min(b+d.b*(N-1),float(N-1));
+        const int ix = std::min(int(x),N-2), iy = std::min(int(y),N-2), iz = std::min(int(z),N-2);
+        auto *out = cube + 3*(r+N*(g+N*b));
+        const auto *p = cube + 3*(ix+N*(iy+N*iz));
+        for (int k = 0; k < 3; ++k) {
+            auto row = [&](int off) { return p[off+k]+(x-ix)*(p[off+k+3]-p[off+k]); };
+            auto plane = [&](int off) { return row(off)+(y-iy)*(row(off+3*N)-row(off)); };
+            out[k] = plane(0)+(z-iz)*(plane(3*N*N)-plane(0));
+        }
     }
+    if (neutralPalette) {
+        for (int i = 0; i < 3*N*N*N; i+=3)
+            cube[i] = restoreRed(cube[i], cube[i+1], cube[i+2]);
+    }
+}
+
+// P010 shares chroma across four luma samples. Translate the same input
+// transform into Y'CbCr once per block, retaining the individual luma detail.
+constexpr void warmBlock(uint16_t *a, uint16_t *b, uint16_t *c, bool high) {
+    const int u = c[0]-512, v = c[1]-512;
+    if (u >= 0 || v <= 0) return;
+    const float y = (a[0]+a[1]+b[0]+b[1])*.25f;
+    const auto d = warmInput(std::min(1.f,(y+1.402f*v)/1023.f), (y-.344f*u-.714f*v)/1023.f,
+                             std::max(0.f,(y+1.772f*u)/1023.f));
+    if (d.g <= 0.f) return;
+    // Remosaic and six-frame MFNR use different input ranges and luma curves.
+    const float scale = high ? 1.10f : .72f;
+    const float dy = (.299f*d.r+.587f*d.g+.114f*d.b)*scale;
+    const int delta = int(dy*1023+.5f);
+    a[0]=std::min(1023,a[0]+delta); a[1]=std::min(1023,a[1]+delta);
+    b[0]=std::min(1023,b[0]+delta); b[1]=std::min(1023,b[1]+delta);
+    c[0]=std::clamp(int(c[0]+(d.b*scale-dy)*577.3f+.5f),0,1023);
+    c[1]=std::clamp(int(c[1]+(d.r*scale-dy)*729.7f+.5f),0,1023);
+}
+inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch,
+                    bool high = false) {
+    if (!valid(y, uv, width, height, pitch, uvPitch)) return false;
     // Account for the warmer MFNR input before GR's orange/red rendering.
     // Taper the white balance offset to zero as the colour becomes saturated.
     for (int row = 0; row < height/2; ++row) {
         auto *line = uv + row * uvPitch;
+        auto *a = y + 2 * row * pitch;
         for (int col = 0; col < width; col+=2) {
+            warmBlock(a+col, a+pitch+col, line+col, high);
             const int cb = line[col];
             const int cr = line[col+1];
+            // Full-size remosaic has already balanced white. Leave neutral
+            // chroma centred and preserve colour through the GR look.
+            if (high) {
+                line[col] = 512 + (cb - 512) * 119 / 256;
+                line[col+1] = 512 + (cr - 512) * 112 / 256;
+                continue;
+            }
             const int neutral = std::clamp(40 - std::max(std::abs(cb-512),std::abs(cr-512)), 0, 32) / 8;
             line[col] = cbTone(cb) + neutral;
             line[col+1] = crTone(cb, cr) - neutral;
+        }
+        for (int col = 0; col < width; ++col) {
+            a[col] = luma(a[col], high);
+            a[pitch+col] = luma(a[pitch+col], high);
         }
     }
     return true;

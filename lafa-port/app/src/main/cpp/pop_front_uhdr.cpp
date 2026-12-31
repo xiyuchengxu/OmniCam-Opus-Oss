@@ -11,6 +11,7 @@
 
 #include "native_hooks.h"
 #include "gr_tele.h"
+#include "master_sdr.h"
 #include "gr_texture.h"
 #include "pop_front_uhdr_graph.h"
 
@@ -66,8 +67,10 @@ thread_local void *fullLmtData;
 std::atomic<bool> paramsBound{false};
 thread_local bool grFullTone;
 thread_local bool grNeutral;
-thread_local bool grMultiFrame;
+thread_local int grLmtSource;
 thread_local bool grMfnrOutput;
+thread_local int masterColor;
+constexpr char kMasterColor[] = "omnicam_master_200_color";
 
 void *requestParams(void *data) {
     if (!data) return nullptr;
@@ -160,10 +163,33 @@ void getLmtParams(void *values, void *data, int stage) {
 }
 
 int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::string> &steps, int flags) {
+    // The same LMT buffer can be submitted twice. Consume the correction
+    // on this capture's first full-size pass only, never the quick view.
+    int amount = 0;
+    if (stage == 0 && steps.size() == 1 && steps.front() == "lmt" && setParam &&
+            masterTeleWidth(data, true) == 16384) {
+        if (auto *params = requestParams(data)) {
+            try {
+                const auto value = getParam(params, kMasterColor);
+                int parsed = 0;
+                const auto end = value.data() + value.size();
+                const auto result = std::from_chars(value.data(), end, parsed);
+                if (result.ec == std::errc{} && result.ptr == end && parsed > 0 && parsed <= 256) {
+                    setParam(params, kMasterColor, "0");
+                    if (getParam(params, kMasterColor) == "0") amount = parsed;
+                }
+            } catch (...) { amount = 0; }
+        }
+    }
+    struct ColorScope {
+        int previous;
+        ~ColorScope() { masterColor = previous; }
+    } color{std::exchange(masterColor, amount)};
     // The full-size LMT can be called twice. Mark each job and size separately.
+    const int input = setParam && (stage == 0 || stage == 1) && steps.size() == 1 && steps.front() == "lmt"
+            ? grTeleFlags(data) & (kGrMfnr | kGrHigh) : 0;
     bool prepare = false;
-    if ((stage == 0 || stage == 1) && steps.size() == 1 && steps.front() == "lmt" &&
-            (grTeleFlags(data) & (kGrMfnr | kGrHigh)) != 0 && setParam) {
+    if (input) {
         const char *key = stage == 0 ? "omnicam_gr_full_lmt" : "omnicam_gr_small_lmt";
         if (void *params = requestParams(data)) {
             try {
@@ -175,9 +201,9 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
         }
     }
     struct FrameScope {
-        bool old;
-        ~FrameScope() { grMultiFrame = old; }
-    } frame{std::exchange(grMultiFrame, prepare)};
+        int old;
+        ~FrameScope() { grLmtSource = old; }
+    } frame{std::exchange(grLmtSource, prepare ? input : 0)};
     // The GR graph runs LMT twice and once more on a small quick-view
     // buffer. Only the final full-size vignette pass runs once per image.
     const int tele = stage == 0 && steps.size() == 1 && steps.front() == "vig" ? grTeleFlags(data) : 0;
@@ -400,6 +426,44 @@ void installPopFrontUhdr(HookFunction hook) {
 
 bool grParamsReady() { return paramsBound.load(); }
 
+void markMasterColor(void *data, int amount) {
+    if (!setParam || !fullLmtReady.load() || amount <= 0 || amount > 256) return;
+    if (auto *params = requestParams(data)) {
+        try {
+            // Presets such as Clear supply non-zero palette values even when
+            // the sliders are untouched. Keep them and their LMT pass intact.
+            if (getParam(params, kMasterColor).empty()) {
+                setParam(params, kMasterColor, std::to_string(amount));
+            }
+        } catch (...) {}
+    }
+}
+
+int takeMasterColor() { return std::exchange(masterColor, 0); }
+
+// A mode switch can precede a deferred frame. Match the current SDK job,
+// including its HDR choice, before applying the full-resolution tele profile.
+int masterTeleWidth(void *data, bool hdr) {
+    if (!data || !grParamsReady()) return 0;
+    const auto *a = static_cast<const unsigned char *>(data);
+    int32_t mode, logical, physical;
+    std::memcpy(&mode, a + 0x18, 4);
+    std::memcpy(&logical, a + 0x20, 4);
+    std::memcpy(&physical, a + 0x24, 4);
+    if (mode != 33 || logical != 4 || physical != 3) return 0;
+    auto *params = requestParams(data);
+    if (!params) return 0;
+    try {
+        const auto width = getParam(params, "crop_width");
+        if (!master_sdr::teleOutput(width, getParam(params, "crop_height"),
+                getParam(params, "raw_value"), getParam(params, "case_algo_name"),
+                getParam(params, "ultra_hdr_enable"), hdr)) return 0;
+        return width == "16384" ? 16384 : 8192;
+    } catch (...) {
+        return 0;
+    }
+}
+
 // The camera may defer a job until another lens is already taking pictures.
 // Read this job's immutable APS parameters. Never use the last shutter's lens.
 int grTeleFlags(void *data) {
@@ -427,6 +491,6 @@ int grTeleFlags(void *data) {
 }
 bool grFullToneActive() { return grFullTone; }
 bool grNeutralActive() { return grNeutral; }
-bool grMultiFrameActive() { return grMultiFrame; }
+int grLmtInput() { return grLmtSource; }
 bool grMfnrOutputActive() { return grMfnrOutput; }
 bool grLmtReady() { return fullLmtReady.load() && grParamsReady() && setParam; }

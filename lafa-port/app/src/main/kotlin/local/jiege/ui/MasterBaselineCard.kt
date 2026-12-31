@@ -150,7 +150,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     }
 
     UiGroup(
-        title = "大师模式（R27 实验）",
+        title = "大师模式（R33 实验）",
         footer = "沿用原厂「专业」入口，可与 POP、XPAN 和哈苏超清同时开启。切换时会停止相机，请先等照片保存完成。",
     ) {
         CouiSwitchRow(
@@ -199,7 +199,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 key = ModuleSettings.GT8_MASTER_JPG_MAX,
                 enabled = !busy,
                 title = "大师 JPG MAX（实验）",
-                summary = "重开相机后在大师顶部选择 JPG MAX。长焦 2.7×（4:3）可在左上角切换 5000 万和 2 亿计算输出。两亿档用 5000 万多帧处理，保存较慢。其他镜头由相机自动选择。关闭前请切回 JPG。",
+                summary = "重开相机后在大师顶部选择 JPG MAX。长焦 2.7×（4:3）可在左上角切换 5000 万和 2 亿计算输出。两亿档用 5000 万多帧处理，合成时显示哈苏超清的加载动画。其他镜头由相机自动选择。关闭前请切回 JPG。",
                 onChange = {
                     jpgMax = it
                     lastReceipt = null
@@ -222,7 +222,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 key = ModuleSettings.GT8_MASTER_LIVE,
                 enabled = !busy,
                 title = "大师实况照片（实验）",
-                summary = "重开相机后，点实况图标会切到普通 JPG，切到其他格式时暂停实况。快门白环消失后即可移动手机。",
+                summary = "重开相机后，点实况图标会切到普通 JPG，切到其他格式时暂停实况。大师使用普通实况图标。快门白环消失后即可移动手机。",
                 onChange = {
                     lastReceipt = null
                     m1StatusText = "大师实况设置已更新，请重开相机后刷新回执"
@@ -289,7 +289,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 onClick = if (busy) null else ({
                     val ok = runCatching {
                         val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
-                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R27", "GT8 M1 R27\n$receipt"))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R33", "GT8 M1 R33\n$receipt"))
                     }.isSuccess
                     if (!ok) Toast.makeText(context, "未能复制回执", Toast.LENGTH_SHORT).show()
                 }),

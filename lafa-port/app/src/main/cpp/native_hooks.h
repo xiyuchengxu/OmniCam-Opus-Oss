@@ -91,9 +91,12 @@ bool grParamsReady();
 constexpr int kGrMfnr = 8;
 constexpr int kGrHigh = 16;
 int grTeleFlags(void *data);
+int masterTeleWidth(void *data, bool hdr);
+void markMasterColor(void *data, int amount);
+int takeMasterColor();
 bool grFullToneActive();
 bool grNeutralActive();
-bool grMultiFrameActive();
+int grLmtInput();
 bool grMfnrOutputActive();
 bool grLmtReady();
 

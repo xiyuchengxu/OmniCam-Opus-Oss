@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import local.jiege.hook.common.Log;
 import local.jiege.hook.common.Settings;
+import local.jiege.hook.modestate.LiveMode;
 import local.jiege.settings.ModuleSettings;
 
 /**
@@ -34,6 +35,7 @@ final class Gt8MasterLive {
     private static final ThreadLocal<Boolean> READING = new ThreadLocal<>();
     private static volatile boolean ready;
     private static volatile WeakReference<Activity> host = new WeakReference<>(null);
+    private static volatile WeakReference<Object> liveOption = new WeakReference<>(null);
     private static volatile String state = "等待大师 JPG";
     private static volatile String decision = "";
 
@@ -64,6 +66,12 @@ final class Gt8MasterLive {
     // The button must survive a cold start in any of the four formats.
     static boolean showSwitch(boolean enrolled, boolean active) {
         return enrolled && active;
+    }
+
+    static boolean staleIcon(boolean master, boolean highPixel, String key, int icons,
+                             int normalIcons, int highPixelIcons) {
+        return master != highPixel && KEY.equals(key) && normalIcons != 0 && highPixelIcons != 0
+                && normalIcons != highPixelIcons && icons == (master ? highPixelIcons : normalIcons);
     }
 
     static boolean recordingEvent(int handles, boolean active, boolean entered, Object mode) {
@@ -298,7 +306,68 @@ final class Gt8MasterLive {
                     }
                 });
         observeRequest(loader);
+        Log.optionalGuard("GT8Live", "live icon", () -> installIcon(loader, resume, change));
         ready = true;
+    }
+
+    // 7.006.424 ar.i.g0 skips both icon arrays for an already visible option.
+    // High Pixel and Master can share that option across a mode change.
+    private static void installIcon(ClassLoader loader, Method resume, Method change)
+            throws ReflectiveOperationException {
+        Class<?> option = loader.loadClass("ar.i");
+        Method show = option.getDeclaredMethod("g0");
+        Method refresh = option.getDeclaredMethod("k0");
+        Method normal = option.getDeclaredMethod("i0");
+        Method high = option.getDeclaredMethod("j0");
+        Method key = option.getDeclaredMethod("s");
+        Method view = option.getDeclaredMethod("k");
+        Field model = option.getDeclaredField("j");
+        Method icons = model.getType().getDeclaredMethod("getIconsId");
+        model.setAccessible(true);
+        for (Method method : new Method[]{key, normal, high, refresh, view, icons}) method.setAccessible(true);
+        Runnable reconcile = () -> {
+            Object item = liveOption.get();
+            Activity activity = host.get();
+            boolean master = MasterM1Hook.masterEntered();
+            boolean highPixel = "highPixel".equals(LiveMode.currentMode());
+            if (item == null || activity == null || master == highPixel || !enabled()) return;
+            try {
+                Object data = model.get(item);
+                if (data == null || !(view.invoke(item) instanceof android.view.View button)
+                        || !button.isAttachedToWindow() || button.getRootView() != activity.getWindow().getDecorView())
+                    return;
+                int standard = activity.getResources().getIdentifier("live_photo_icons", "array",
+                        activity.getPackageName());
+                int fourK = activity.getResources().getIdentifier("live_photo_icons_4k", "array",
+                        activity.getPackageName());
+                if (!staleIcon(master, highPixel, (String) key.invoke(item),
+                        (int) icons.invoke(data), standard, fourK)) return;
+                // Match g0's resource selection in both directions. Each setter
+                // restores the drawable AND its matching Lottie animation.
+                (master ? normal : high).invoke(item);
+                XposedBridge.invokeOriginalMethod(refresh, item, new Object[0]);
+                Log.i("GT8Live", master ? "restored standard live icon" : "restored High Pixel live icon");
+            } catch (Throwable failure) {
+                Log.optional("GT8Live", "live icon refresh", failure);
+            }
+        };
+        XC_MethodHook reconcileAfter = new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) throws IllegalAccessException,
+                    java.lang.reflect.InvocationTargetException {
+                if (p.hasThrowable()) return;
+                if (option.isInstance(p.thisObject)) {
+                    if (!KEY.equals(key.invoke(p.thisObject))) return;
+                    liveOption = new WeakReference<>(p.thisObject);
+                }
+                Activity activity = host.get();
+                if (activity != null && !activity.isDestroyed())
+                    activity.getWindow().getDecorView().post(reconcile);
+            }
+        };
+        XposedBridge.hookMethod(show, reconcileAfter);
+        XposedBridge.hookMethod(refresh, reconcileAfter);
+        XposedBridge.hookMethod(resume, reconcileAfter);
+        XposedBridge.hookMethod(change, reconcileAfter);
     }
 
     private static void observeRequest(ClassLoader loader) throws ReflectiveOperationException {

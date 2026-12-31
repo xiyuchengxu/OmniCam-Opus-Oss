@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Size;
 import android.view.View;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -17,6 +18,7 @@ import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 import local.jiege.hook.gr.GrZoom;
 import local.jiege.hook.master.MasterM1Hook;
+import local.jiege.hook.master.MasterProcessing;
 import local.jiege.hook.modestate.LiveMode;
 
 /** 7.006.424 publishes a quick JPEG before the final GR, Master or XPAN picture is ready. */
@@ -35,11 +37,18 @@ public final class QuickReview {
 
     private static final class Shot {
         final long start = SystemClock.uptimeMillis();
+        final boolean highPixel;
         volatile Uri saved;
+
+        Shot(boolean highPixel) { this.highPixel = highPixel; }
     }
 
     public static boolean fresh(long now, long start) {
         return start >= 0 && now >= start && now - start < 8000;
+    }
+
+    public static boolean master200(boolean master, int width, int height) {
+        return master && Math.max(width, height) == 16384 && Math.min(width, height) == 12288;
     }
 
     public static boolean within(long now, long click) {
@@ -54,9 +63,10 @@ public final class QuickReview {
     }
 
     private final LinkedHashMap<Long, Shot> jobs = new LinkedHashMap<>();
-    private final Field thumbnail, date, uri, paused, transition, rotation, fromPreview;
+    private final Field thumbnail, date, uri, paused, transition, rotation, fromPreview, preview;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Request request;
+    private Object opening; // Synchronous re-entry from Request.open on the main thread.
     // The camera may reuse a thumbnail object for another shot. Never pin its pixels
     // or return an older picture to the album binder after the selection changes.
     private record Bound(WeakReference<Object> item, long key, Uri uri, WeakReference<Bitmap> image) {}
@@ -68,19 +78,23 @@ public final class QuickReview {
         uri = field(item, "b", Uri.class);
         paused = field(ui, "j", boolean.class);
         transition = field(item, "m", Bitmap.class);
+        preview = field(item, "g", Bitmap.class);
         rotation = field(item, "l", int.class);
         fromPreview = field(item, "k", boolean.class);
     }
 
-    private synchronized void start(long key) {
+    private synchronized void start(long key, boolean highPixel) {
         if (key <= 0 || jobs.containsKey(key)) return;
         if (jobs.size() >= 8) jobs.remove(jobs.keySet().iterator().next());
-        jobs.put(key, new Shot());
+        jobs.put(key, new Shot(highPixel));
+        if (highPixel) MasterProcessing.start(key);
     }
 
     private synchronized Shot find(long key) {
         Shot s = jobs.get(key);
-        return s != null && fresh(SystemClock.uptimeMillis(), s.start) ? s : null;
+        // 200 MP can finish after 8 seconds, and its clipped quick JPEG can
+        // outlive the save. Keep just the key/URI in the bounded eight-shot map.
+        return s != null && (s.highPixel || fresh(SystemClock.uptimeMillis(), s.start)) ? s : null;
     }
 
     // Decode only the still that was tapped. ImageDecoder applies the EXIF orientation.
@@ -94,6 +108,20 @@ public final class QuickReview {
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
             });
         } catch (java.io.IOException | RuntimeException | OutOfMemoryError failure) {
+            return null;
+        }
+    }
+
+    // eq.e.g is the already oriented, framed preview for this shutter. The
+    // separate fast JPEG can be clipped in the SDR base itself. Never strip
+    // gain data on a bitmap borrowed from the camera or pass it to its recycler.
+    private Bitmap previewCopy(Object current) {
+        try {
+            Bitmap source = (Bitmap) preview.get(current);
+            if (source == null || source.isRecycled() || source.getConfig() != Bitmap.Config.ARGB_8888
+                    || (long) source.getWidth() * source.getHeight() > 4_000_000) return null;
+            return source.copy(Bitmap.Config.ARGB_8888, true);
+        } catch (IllegalAccessException | RuntimeException | OutOfMemoryError ignored) {
             return null;
         }
     }
@@ -132,6 +160,7 @@ public final class QuickReview {
         @Override public void run() {
             if (request != this) return;
             if (valid() == null) { request = null; return; }
+            if (shot.highPixel && shot.saved == null) { open(null); return; }
             if (!within(SystemClock.uptimeMillis(), tapped)) { open(null); return; }
             if (shot.saved == null) {
                 main.postDelayed(this, 32);
@@ -154,7 +183,11 @@ public final class QuickReview {
             Object current = valid();
             request = null;
             if (current == null) return;
-            synchronized (QuickReview.this) { jobs.remove(key); }
+            if (!shot.highPixel) {
+                synchronized (QuickReview.this) { jobs.remove(key); }
+            } else if (b == null && (shot.saved == null || selected.equals(shot.saved))) {
+                b = previewCopy(current);
+            }
             if (b != null) {
                 try {
                     if (b.hasGainmap()) b.setGainmap(null);
@@ -165,7 +198,12 @@ public final class QuickReview {
                     bound = new Bound(new WeakReference<>(current), key, selected, new WeakReference<>(b));
                 } catch (RuntimeException | IllegalAccessException ignored) {}
             }
-            ((View.OnClickListener) owner).onClick(button);
+            opening = owner;
+            try {
+                ((View.OnClickListener) owner).onClick(button);
+            } finally {
+                opening = null;
+            }
         }
     }
 
@@ -175,6 +213,7 @@ public final class QuickReview {
         Field mode = field(info, "c", String.class);
         Field format = field(info, "P", String.class);
         Field date = field(info, "l", long.class);
+        Field size = field(info, "e", Size.class);
         Class<?> pic = loader.loadClass("com.oplus.camera.picturestore.CameraPicture");
         Method saved = loader.loadClass("yn.p").getDeclaredMethod("Z", pic, ContentValues.class);
         Field written = field(pic, "q", long.class);
@@ -194,7 +233,11 @@ public final class QuickReview {
                 String name = (String) mode.get(source);
                 boolean master = ("master".equals(name) || "professional".equals(name)) && MasterM1Hook.active();
                 if (eligible(name, (String) format.get(source), GrZoom.isTeleJpeg(), master)) {
-                    review.start(date.getLong(source));
+                    // The first callback has the requested size. The quick JPEG that
+                    // follows has its own, much smaller dimensions and the same key.
+                    Size output = (Size) size.get(source);
+                    review.start(date.getLong(source), output != null &&
+                            master200(master, output.getWidth(), output.getHeight()));
                 }
             }
         });
@@ -204,6 +247,7 @@ public final class QuickReview {
                 Shot s = review.find(written.getLong(p.getResult()));
                 if (s != null && jpeg((String) writtenFormat.get(p.getResult()))) {
                     s.saved = (Uri) writtenUri.get(p.getResult());
+                    if (s.highPixel) MasterProcessing.saved(written.getLong(p.getResult()));
                 }
             }
         });
@@ -225,13 +269,15 @@ public final class QuickReview {
         XposedBridge.hookMethod(click, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) throws IllegalAccessException {
                 Object owner = p.thisObject;
+                if (review.opening == owner) return;
                 Object selected = review.thumbnail.get(owner);
                 if (selected == null || !(p.args[0] instanceof View v) || review.paused.getBoolean(owner)) return;
                 long key = review.date.getLong(selected);
                 Shot job = review.find(key);
                 if (job == null || !(review.uri.get(selected) instanceof Uri uri)
                         || !"media".equals(uri.getAuthority())) return;
-                if (review.request == null || review.request.key != key) {
+                if (job.highPixel && job.saved != null && !job.saved.equals(uri)) return;
+                if (review.request == null || review.request.key != key || !uri.equals(review.request.selected)) {
                     review.request = review.new Request(owner, v, job, key, uri);
                     review.main.post(review.request);
                 }

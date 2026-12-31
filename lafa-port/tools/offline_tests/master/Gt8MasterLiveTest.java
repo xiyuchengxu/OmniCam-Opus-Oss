@@ -12,6 +12,16 @@ public final class Gt8MasterLiveTest {
     }
 
     public static void main(String[] args) {
+        String key = "pref_live_photo_key";
+        check(Gt8MasterLive.staleIcon(true, false, key, 10, 9, 10), "Master retained the High Pixel menu");
+        check(Gt8MasterLive.staleIcon(false, true, key, 9, 9, 10), "restore High Pixel after Master");
+        check(!Gt8MasterLive.staleIcon(false, true, key, 10, 9, 10), "keep High Pixel icons");
+        check(!Gt8MasterLive.staleIcon(true, false, key, 9, 9, 10), "ordinary icon already set");
+        check(!Gt8MasterLive.staleIcon(true, true, key, 10, 9, 10), "ignore transition");
+        check(!Gt8MasterLive.staleIcon(false, false, key, 10, 9, 10), "other mode");
+        check(!Gt8MasterLive.staleIcon(true, false, key, 0, 9, 0), "missing resource");
+        check(!Gt8MasterLive.staleIcon(false, true, key, 8, 9, 10), "unrelated icons");
+        check(!Gt8MasterLive.staleIcon(true, false, "pref_flash_mode_key", 10, 9, 10), "other option");
         String live = Gt8MasterLive.LIVE;
         Set<String> original = new LinkedHashSet<>(List.of("raw", "filter", "capture_params"));
         Set<String> source = Set.of("stock_photo_only", live);

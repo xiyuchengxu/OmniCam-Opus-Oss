@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 // RMX5200 / 7.006.424. All inputs and outputs use the 12-bit IPE gamma range.
 namespace master_sdr {
 
@@ -32,10 +34,22 @@ constexpr float lift(float drc) {
     return drc >= 1.9f ? 1.85f : 1.22f + 0.70f * (drc - 1.0f);
 }
 
+// Check the job, not the current UI mode. Portrait shots also carry
+// landscape crop dimensions at this point in the pipeline.
+constexpr bool teleOutput(std::string_view width, std::string_view height,
+                          std::string_view raw, std::string_view plan, std::string_view hdrFlag, bool hdr) {
+    return ((width == "8192" && height == "6144") || (width == "16384" && height == "12288"))
+            && raw == "jpg_max" && plan == "ALGO_HYBRIDRAW_MASTER_HQRAW"
+            && hdrFlag == (hdr ? "1" : "0");
+}
+
 // 7.006.424 JPEG/R applies a second, high-contrast rendering pass. Start
 // above the SDR toe and ease the lift through midtones before this pass.
-constexpr float baseGain(float drc, bool hdr) {
-    return hdr ? 2.70f : lift(drc);
+constexpr float baseGain(float drc, bool hdr, bool fullTele = false) {
+    // Both tele sizes use the same 50 MP base before upscale. The two
+    // renders need separate midtone gains. maxTone retains the daylight roll-off.
+    if (!hdr) return fullTele ? .72f * lift(drc) : lift(drc);
+    return fullTele ? 2.20f : 2.70f;
 }
 
 constexpr int tone(float y, float gain, bool hdr = false) {
@@ -79,13 +93,26 @@ constexpr int maxTone(float y, float gain, bool hdr, float day, float focalMm = 
     return static_cast<int>(0.5f + value / (1.f + day * .06f * (value / 4095.f)));
 }
 
+// On the 16K JPEG/R branch the second rendering darkens midtones on
+// shaded surfaces. Ease the contrast before the gain map is calculated.
+// The 50 MP job shares the same sensor frames but not this output transform.
+constexpr int tele200Tone(int value, int width, bool hdr, float day) {
+    if (width != 16384 || !hdr || day >= 1.f) return value;
+    const float x = value / (4095.f * .293f);
+    const float cube = x * x * x;
+    const float adjust = .26f * (1.f - day) * (1.f - cube) / (1.f + cube);
+    return static_cast<int>(.5f + value * (1.f + adjust));
+}
+
 // GR on the physical tele camera gets linear knots even with HybridRaw enabled.
 // NIGHT already compresses bright objects during its bracket merge. The
 // unbracketed MASTER_MODE needs a stronger shoulder before the GR color pass.
 constexpr float grLift(bool night) { return night ? 3.0f : 1.55f; }
-constexpr int grTone(float y, bool night) {
+constexpr int grTone(float y, bool night, bool high = false) {
     const float x = y / 4095.0f;
-    return tone(y, grLift(night) / (night ? 1.f : 1.f + 1.65f*x + 5.f*x*x));
+    const int value = tone(y, grLift(night) / (night ? 1.f : 1.f + 1.65f*x + 5.f*x*x));
+    // Reserve headroom before the GR look and the gain-map pass.
+    return high && !night ? (value * 79 + 50) / 100 : value;
 }
 
 // The tele preview stream has already been tone mapped. Resample the GR

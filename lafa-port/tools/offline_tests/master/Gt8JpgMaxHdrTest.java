@@ -78,6 +78,12 @@ public final class Gt8JpgMaxHdrTest {
 
     public static void main(String[] args) {
         grDenoise();
+        check(QuickReview.master200(true, 16384, 12288));
+        check(QuickReview.master200(true, 12288, 16384));
+        check(!QuickReview.master200(false, 16384, 12288));
+        check(!QuickReview.master200(true, 8192, 6144));
+        check(!QuickReview.master200(true, 12288, 12288));
+        check(!QuickReview.master200(true, 960, 1280));
         check(QuickReview.eligible("gr", "JPG", true, false));
         check(!QuickReview.eligible("gr", "jpeg", false, true));
         check(!QuickReview.eligible("gr", "raw", true, true));
