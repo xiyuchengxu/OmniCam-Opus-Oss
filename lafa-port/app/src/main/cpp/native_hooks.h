@@ -90,6 +90,7 @@ void installPopFrontUhdr(HookFunction hook);
 bool grParamsReady();
 int grTeleFlags(void *data);
 bool grFullToneActive();
+bool grNeutralActive();
 bool grMultiFrameActive();
 bool grLmtReady();
 

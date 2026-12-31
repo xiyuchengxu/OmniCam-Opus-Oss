@@ -74,6 +74,8 @@ final class Gt8JpgMax {
 
     private static volatile boolean ready;
     private static volatile boolean masterMaxConfigured;
+    private static volatile boolean raw50Configured;
+    private static final ThreadLocal<Boolean> RAW50_SESSION = new ThreadLocal<>();
     private static volatile boolean hqrawSessionActive;
     private static volatile boolean algoEnriched;
     private static volatile Boolean nativeHdrArmed;
@@ -219,6 +221,8 @@ final class Gt8JpgMax {
     }
 
     static void onFormatSelected(String format) {
+        raw50Configured = ("hq_raw".equals(format) || "super_raw".equals(format))
+                && ready && MasterM1Hook.active() && Gt8Raw50.enabled();
         setMasterMaxConfigured("jpg_max".equals(format) && active());
     }
 
@@ -247,6 +251,8 @@ final class Gt8JpgMax {
     }
 
     private static void clearSession() {
+        raw50Configured = false;
+        RAW50_SESSION.remove();
         setMasterMaxConfigured(false);
     }
 
@@ -427,7 +433,7 @@ final class Gt8JpgMax {
                 if (p.getObjectExtra(OUTER) instanceof Request previous) CONFIG.set(previous);
                 else CONFIG.remove();
                 if (request == null || p.hasThrowable() || request.value == null) return;
-                setMasterMaxConfigured("jpg_max".equals(request.value) && active());
+                onFormatSelected(request.value);
             }
         });
         XposedBridge.hookMethod(rawValue, new XC_MethodHook() {
@@ -435,11 +441,30 @@ final class Gt8JpgMax {
                 if (p.hasThrowable() || !(p.getResult() instanceof String value)) return;
                 Request request = CONFIG.get();
                 boolean inConfigure = request != null && request.mode == p.thisObject;
-                if (inConfigure) request.value = value;
-                if (p.thisObject != null && p.thisObject.getClass() == master
-                        && (inConfigure || MasterM1Hook.masterEntered())) {
+                if (inConfigure) {
+                    request.value = value;
+                    onFormatSelected(value);
+                } else if (p.thisObject != null && p.thisObject.getClass() == master
+                        && MasterM1Hook.masterEntered()) {
                     setMasterMaxConfigured("jpg_max".equals(value) && active());
                 }
+            }
+        });
+
+        // Reuse the high-resolution photo HAL, but keep professional_case and
+        // the actual RAW_SENSOR surface. RAW10 cannot be passed to Super RAW.
+        XposedBridge.hookMethod(declared(professional, "getSurfaceSize", 5), new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() || !raw50Configured || !MasterM1Hook.active()
+                        || !"capture_raw".equals(p.args[1]) || !(p.args[2] instanceof String camera)
+                        || !camera.equals(p.args[3]) || !Gt8Raw50.supported(camera)
+                        || !(p.getResult() instanceof List<?> sizes) || sizes.size() != 1
+                        || !(sizes.get(0) instanceof Pair<?, ?> current)) return;
+                Size standard = new Size(4096, 3072);
+                if (!standard.equals(current.first) || !standard.equals(current.second)) return;
+                Size full = new Size(Gt8Raw50Dng.WIDTH, Gt8Raw50Dng.HEIGHT);
+                p.setResult(new ArrayList<>(List.of(new Pair<>(full, full))));
+                RAW50_SESSION.set(Boolean.TRUE);
             }
         });
 
@@ -465,8 +490,14 @@ final class Gt8JpgMax {
                 int.class, List.class, java.util.concurrent.Executor.class,
                 "android.hardware.camera2.CameraCaptureSession$StateCallback", new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        if (p.args.length < 1 || !(p.args[0] instanceof Integer type) || type != PRO_SESSION
-                                || !hqrawSessionActive || !maxPath()) return;
+                        boolean raw50 = Boolean.TRUE.equals(RAW50_SESSION.get());
+                        RAW50_SESSION.remove();
+                        if (p.args.length < 1 || !(p.args[0] instanceof Integer type) || type != PRO_SESSION) return;
+                        if (raw50 && raw50Configured && MasterM1Hook.active()) {
+                            p.args[0] = PHOTO_SESSION;
+                            return;
+                        }
+                        if (!hqrawSessionActive || !maxPath()) return;
                         p.args[0] = PHOTO_SESSION;
                         SESSIONS.incrementAndGet();
                         Log.i(TAG, "sessionType 0x8009 -> 0x8001 for Master JPG MAX");

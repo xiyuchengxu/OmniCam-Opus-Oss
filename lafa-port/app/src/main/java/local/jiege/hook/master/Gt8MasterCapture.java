@@ -115,7 +115,7 @@ final class Gt8MasterCapture {
                         if (armingRaw && session != null) p.setObjectExtra(ARMED_SESSION_EXTRA, session);
                         String receipt = requestReceiptR11(selected);
                         if (receipt != null) last = RAW.rawMax(session) != null
-                                ? "已请求 RAW MAX（Super RAW，等待存储回调）" : receipt;
+                                ? "已请求 RAW MAX（等待存储回调）" : receipt;
                     }
                 } catch (Throwable ignored) {
                     reason = "无法核实大师格式，请切回 JPG 后重开相机";
@@ -434,7 +434,8 @@ final class Gt8MasterCapture {
                         } catch (Throwable ignored) {
                             // Android DngCreator may not populate the OEM ExifParams.
                         }
-                        byte[] preview = Gt8RawRender.attach(data, matched.autoExposure, exif);
+                        byte[] preview = data.length >= Gt8Raw50Dng.BYTES ? data
+                                : Gt8RawRender.attach(data, matched.autoExposure, exif);
                         if (preview != data) picDataField.set(pic, preview);
                     }
                 } catch (Throwable t) {
@@ -466,8 +467,9 @@ final class Gt8MasterCapture {
                             }
                         } catch (Throwable ignored) {
                         }
+                        Gt8RawMax rawMax = RAW.rawMax(verifiedSession);
                         if (RAW.completeVerifiedSingleRaw(verifiedSession)) {
-                            last = storageReceiptR11(false, w, h);
+                            last = rawMax == null ? storageReceiptR11(false, w, h) : rawMax.receipt(w, h);
                         }
                     }
                 }
@@ -752,7 +754,7 @@ final class Gt8MasterCapture {
             PENDING_RAW_ENCODE.remove(timestamp, this);
             Runnable task = () -> bridge.completeSingleRaw(
                     apsAdapter, timestamp, mergeIdentity, category, imageItem, metaItem, rawImage,
-                    reqTag, apsTotalResult, pictureAdapter, request, result, session);
+                    reqTag, apsTotalResult, pictureAdapter, request, result, session, null);
             bridge.postToImageProcessThread(apsAdapter, task);
         }
 
@@ -762,7 +764,7 @@ final class Gt8MasterCapture {
             XposedBridge.log("[GT8MasterRaw] timed out waiting CaptureResult for ts=" + timestamp);
             bridge.completeSingleRaw(
                     apsAdapter, timestamp, mergeIdentity, category, imageItem, metaItem, rawImage,
-                    reqTag, apsTotalResult, null, null, null, session);
+                    reqTag, apsTotalResult, null, null, null, session, null);
         }
     }
 
@@ -972,6 +974,58 @@ final class Gt8MasterCapture {
             }
         }
 
+        // One capture is armed at a time by Flight. The queue lock only protects
+        // claiming the category. Do not copy, process or encode while holding it.
+        private volatile Gt8Raw50 batch;
+
+        private void expireBatch(Object adapter, long identity) throws IllegalAccessException {
+            if (handlerField.get(adapter) instanceof Handler handler) {
+                handler.postDelayed(() -> {
+                    Gt8Raw50 pending = batch;
+                    if (pending != null && pending.identity == identity) {
+                        pending.discard();
+                        last = "全尺寸 RAW 帧不完整，请重开相机";
+                    }
+                }, 60_000L);
+            }
+        }
+
+        // For the preceding frames, perform the same ownership handoff as
+        // completeSingleRaw, without prematurely signalling the end of capture.
+        private void releasePart(Object adapter, Object lock, Object listener, Object category,
+                                 Object image, Object meta, Object total) {
+            try {
+                if (listener != null) afterAddFrame.invoke(listener, image, meta);
+            } catch (Throwable error) {
+                XposedBridge.log("[GT8Raw50] frame callback " + error);
+            }
+            try {
+                synchronized (lock) {
+                    categoryReleaseImages.invoke(category);
+                    imageItemBufferField.set(image, null);
+                }
+            } catch (Throwable error) {
+                XposedBridge.log("[GT8Raw50] release " + error);
+            }
+            try {
+                if (total != null && apsTotalResultClass.isInstance(total)) totalResultSetInvalid.invoke(total);
+                else {
+                    Object buffer = metaItemBufferField.get(meta);
+                    if (buffer != null) {
+                        imageBufferClose.invoke(buffer);
+                        metaItemBufferField.set(meta, null);
+                    }
+                }
+            } catch (Throwable error) {
+                XposedBridge.log("[GT8Raw50] metadata " + error);
+            }
+            try {
+                drainDeferred.invoke(adapter, true);
+            } catch (Throwable error) {
+                XposedBridge.log("[GT8Raw50] drain " + error);
+            }
+        }
+
         boolean interceptAddFrameAndProcess(Object apsAdapter, long timestamp) {
             if (apsAdapter == null || !MasterM1Hook.active() || !MasterM1Hook.masterEntered()
                     || !enabled()) {
@@ -982,6 +1036,7 @@ final class Gt8MasterCapture {
                 Object queueLock = queueLockField.get(apsAdapter);
                 if (queueLock == null) return false;
 
+                Gt8Raw50 full = null;
                 Object category;
                 Object imageItem;
                 Object metaItem;
@@ -1012,18 +1067,20 @@ final class Gt8MasterCapture {
                     boolean superRaw = Gt8RawMax.superRawEnabled(metaItemGet.invoke(metaItem, keySuperRawEnable));
                     Object mergeNumObj = metaItemGet.invoke(metaItem, keyMergeNumber);
                     int mergeNum = mergeNumObj instanceof Number n ? n.intValue() : 1;
+                    boolean fullRaw = false;
                     if ("super_raw".equals(rawValue) || "hq_raw".equals(rawValue)) {
+                        Object id = metaItemGet.invoke(metaItem, keyMergeIdentity);
                         Gt8RawMax diagnostic = RAW.rawMax(tracker.session());
-                        if (diagnostic != null && !burstShot) {
-                            Object id = metaItemGet.invoke(metaItem, keyMergeIdentity);
-                            if (id instanceof Number number) diagnostic.input(number.longValue(), timestamp,
-                                    rawValue, requestNum, mergeNumObj instanceof Number ? mergeNum : 0, superRaw);
+                        if (diagnostic != null && !burstShot && id instanceof Number number) {
+                            diagnostic.input(number.longValue(), timestamp, rawValue, requestNum,
+                                    mergeNumObj instanceof Number ? mergeNum : 0, superRaw);
+                            fullRaw = Gt8Raw50.claim(Gt8Raw50.enabled(), captureMode, imageList.size(),
+                                    requestNum, mergeNum, number.longValue());
                         }
-                        // Always leave APS ownership, image lifetime and all processing intact.
-                        return false;
+                        if (!fullRaw) return false;
                     }
                     if (imageList.size() != 1) return false;
-                    if (!isMasterSingleRaw(rawValue, captureMode, requestNum, burstShot, superRaw,
+                    if (!fullRaw && !isMasterSingleRaw(rawValue, captureMode, requestNum, burstShot, superRaw,
                             mergeNum, MasterM1Hook.masterEntered())) {
                         return false;
                     }
@@ -1037,6 +1094,17 @@ final class Gt8MasterCapture {
                     Object identityObj = metaItemGet.invoke(metaItem, keyMergeIdentity);
                     mergeIdentity = identityObj instanceof Number n ? n.longValue() : timestamp;
                     apsTotalResult = metaItemGet.invoke(metaItem, keyApsTotalResult);
+                    if (fullRaw) {
+                        // The original, smaller RAW MAX stream always belongs to APS.
+                        if (img.getWidth() != Gt8Raw50Dng.WIDTH || img.getHeight() != Gt8Raw50Dng.HEIGHT)
+                            return false;
+                        if (batch == null) {
+                            expireBatch(apsAdapter, mergeIdentity);
+                            batch = new Gt8Raw50(mergeIdentity, mergeNum, reqTag);
+                        }
+                        if (batch.identity != mergeIdentity || batch.count != mergeNum) return false;
+                        full = batch;
+                    }
                     processMap.remove(timestamp);
                 }
 
@@ -1077,10 +1145,18 @@ final class Gt8MasterCapture {
                     }
                 }
 
-                if (captureResult != null) {
+                if (full != null) {
+                    if (!full.add(rawImage, captureResult, full.needsMetadata()
+                            ? snapshotExif(reqTag, captureResult) : null)) {
+                        releasePart(apsAdapter, queueLock, listener, category, imageItem, metaItem, apsTotalResult);
+                        return true;
+                    }
+                    batch = null;
+                }
+                if (captureResult != null || full != null) {
                     completeSingleRaw(apsAdapter, timestamp, mergeIdentity, category, imageItem,
                             metaItem, rawImage, reqTag, apsTotalResult, pictureAdapter, captureRequest,
-                            captureResult, session);
+                            captureResult, session, full);
                 } else {
                     PendingSingleRaw pending = new PendingSingleRaw(
                             this, apsAdapter, timestamp, mergeIdentity, category, imageItem, metaItem,
@@ -1215,7 +1291,7 @@ final class Gt8MasterCapture {
         void completeSingleRaw(Object apsAdapter, long timestamp, long mergeIdentity, Object category,
                                Object imageItem, Object metaItem, Image rawImage, Object reqTag,
                                Object apsTotalResult, Object pictureAdapterIn,
-                               CaptureRequest captureRequest, CaptureResult captureResult, UUID session) {
+                               CaptureRequest captureRequest, CaptureResult captureResult, UUID session, Gt8Raw50 full) {
             Object listener = null;
             Object queueLock = null;
             try {
@@ -1243,10 +1319,16 @@ final class Gt8MasterCapture {
                 if (captureResult != null && pictureAdapter != null) {
                     autoExposure = autoPreview(reqTag, captureResult);
                     exif = snapshotExif(reqTag, captureResult);
-                    dngImage = buildRawImage.invoke(
-                            null, reqTag, rawImage, captureResult, mergeIdentity);
+                    if (full == null) {
+                        dngImage = buildRawImage.invoke(null, reqTag, rawImage, captureResult, mergeIdentity);
+                    } else {
+                        dngImage = full.encode(buildRawImage.getReturnType(), reqTag, autoExposure);
+                        Gt8RawMax diagnostic = RAW.rawMax(session);
+                        if (diagnostic != null) diagnostic.fullResolution(mergeIdentity, full.receipt());
+                    }
                 }
             } catch (Throwable t) {
+                if (full != null) last = "全尺寸 RAW 写入失败，请关闭 5000 万选项后重开相机";
                 XposedBridge.log("[GT8MasterRaw] buildRawImage failed: " + t);
             } finally {
                 try {
@@ -1569,7 +1651,7 @@ final class Gt8MasterCapture {
     static String status() {
         return "JPG MAX " + (Gt8JpgMax.active() ? "开" : "关") + " · RAW 兼容" + (enabled() ? "开" : "关") + " · " + last
                 + (RAW.waiting() ? " · 未收到匹配回调，已暂停后续 RAW" : "")
-                + "\n本进程最近一次单帧 RAW 预览 · " + Gt8RawRender.status();
+                + "\n本进程最近一次普通 RAW 预览 · " + Gt8RawRender.status();
     }
 
     private static void notifyUser(Object mode, String message) {

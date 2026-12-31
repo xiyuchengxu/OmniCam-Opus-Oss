@@ -46,6 +46,39 @@ constexpr int tone(float y, float gain, bool hdr = false) {
     return static_cast<int>(0.5f + 4095.0f * x * gain / (1.0f + (gain - 1.0f) * x));
 }
 
+// Weight the extra highlight headroom by automatic exposure (ISO times ms).
+// Do not change the earlier low-light tuning or an explicit manual exposure.
+constexpr bool teleLens(float focalMm) {
+    return focalMm > 15.2f && focalMm < 15.6f;
+}
+
+constexpr float daylight(int iso, long long exposureNs, int aeMode, float focalMm = 0.f) {
+    if (iso <= 0 || exposureNs <= 0 || aeMode != 1) return 0.f;
+    // The 15.38 mm f/2.6 unit reports a higher sensitivity in daylight
+    // than the 5 mm f/1.8 camera. Fade back to stock night tuning sooner
+    // than a blanket multiplier on the entire exposure range would.
+    const bool tele = teleLens(focalMm);
+    const float exposure = iso * (exposureNs * 1e-6f);
+    const float start = tele ? 4800.f : 1600.f;
+    const float end = tele ? 12000.f : 6000.f;
+    return exposure <= start ? 1.f : exposure >= end ? 0.f : (end-exposure)/(end-start);
+}
+
+constexpr int maxTone(float y, float gain, bool hdr, float day, float focalMm = 0.f) {
+    if (day <= 0.f) return tone(y, gain, hdr);
+    if (hdr) {
+        // JPEG/R expands contrast after the IPE pass. Preserve the toe and
+        // roll off continuously instead of accelerating into the last knot.
+        const float x = y / 4095.f;
+        // The tele JPEG/R path brightens diffuse whites more than the main camera.
+        const float bounded = teleLens(focalMm) ? 4095.f * 1.75f * x / (1.f + 4.38f*x)
+                                                : 4095.f * 2.30f * x / (1.f + 5.2f*x);
+        return static_cast<int>(0.5f + (1.f-day)*tone(y, gain, true) + day*bounded);
+    }
+    const int value = tone(y, gain + day * (0.97f-gain));
+    return static_cast<int>(0.5f + value / (1.f + day * .06f * (value / 4095.f)));
+}
+
 // GR on the physical tele camera gets linear knots even with HybridRaw enabled.
 // NIGHT already compresses bright objects during its bracket merge. The
 // unbracketed MASTER_MODE needs a stronger shoulder before the GR color pass.
@@ -79,7 +112,23 @@ constexpr void balancePreview(float &r, float &g, float &b) {
     g += 0.22f*shift;
     b += 0.55f*shift;
 }
-template<int N> constexpr void lookPreview(float *rgb, bool xpan) {
+
+// Match GR tele's additional near-grey correction in the preview LUT.
+// Preserve luminance, ramp in at hue boundaries, and avoid cooler surfaces.
+constexpr void neutralPreview(float &r, float &g, float &b) {
+    if (!(r > g && g > b && g > 0.20f && r-b < 0.19f)) return;
+    const float warm = r-g < g-b ? r-g : g-b;
+    const float hue = warm < 0.008f ? warm/0.008f : 1.0f;
+    const float light = g < 0.45f ? (g-0.20f)*4.0f : 1.0f;
+    const float neutral = r-b > 0.09f ? (0.19f-(r-b))*10.0f : 1.0f;
+    const float amount = 0.5f * hue * light * neutral;
+    const float y = 0.2126f*r + 0.7152f*g + 0.0722f*b;
+    r += amount*(y-r);
+    g += amount*(y-g);
+    b += amount*(y-b);
+}
+
+template<int N> constexpr void lookPreview(float *rgb, bool xpan, bool neutralPalette) {
     static_assert(N >= 2);
     for (int stride = 3; stride <= N*N*3; stride *= N) {
         const float scale = previewScale(xpan, stride == 3 ? 0 : stride == 3*N ? 1 : 2);
@@ -96,8 +145,10 @@ template<int N> constexpr void lookPreview(float *rgb, bool xpan) {
         }
     }
     if (!xpan) {
-        for (int i = 0; i < N*N*N*3; i += 3)
+        for (int i = 0; i < N*N*N*3; i += 3) {
             balancePreview(rgb[i], rgb[i+1], rgb[i+2]);
+            if (neutralPalette) neutralPreview(rgb[i], rgb[i+1], rgb[i+2]);
+        }
     }
 }
 

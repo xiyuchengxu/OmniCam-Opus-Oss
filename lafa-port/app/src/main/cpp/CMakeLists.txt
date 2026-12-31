@@ -10,6 +10,7 @@ add_library(jiege_native SHARED
     native_entry.cpp
     capture_dump.cpp
     raw_dump.cpp
+    raw50.cpp
     ccm_dump.cpp
     hdrt_dump.cpp
     gr_basictone.cpp

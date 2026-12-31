@@ -50,8 +50,8 @@ final class Gt8RawRender {
         }
     }
 
-    private static byte[] encode(byte[] data, Gt8DngPreview.Layout raw, boolean autoExposure,
-                                 boolean full, int w, int h) {
+    static byte[] encode(byte[] data, Gt8DngPreview.Layout raw, boolean autoExposure,
+                         boolean full, int w, int h) {
         Bitmap image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         try {
             Gt8BayerPreview renderer = new Gt8BayerPreview(data, raw);

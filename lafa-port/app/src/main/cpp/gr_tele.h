@@ -34,6 +34,21 @@ constexpr int warmth(int y, int cb, int cr) {
     return light * amber * neutral / 1344; // Q8, maximum 192 / 256
 }
 
+// The white keys on the 72/120 mm samples still show excess red in the
+// midtones, while some adjacent surfaces are already cool. With the default
+// palette, remove at most half the remaining chroma in warm near-greys.
+// Taper towards yellow, red, saturated colours and deep shadows.
+constexpr int balance(int y, int cb, int cr, bool neutralPalette) {
+    const int base = warmth(y, cb, cr);
+    if (!neutralPalette || y <= 208 || cb >= 512 || cr <= 512) return base;
+    const int blue = 512-cb, red = cr-512, peak = std::max(blue, red);
+    const int neutral = std::clamp(64-peak, 0, 32);
+    const int hue = std::clamp(3*std::min(blue, red)-peak, 0, 8);
+    const int light = std::min(y-208, 256);
+    const int extra = neutral * hue * light / 512; // Q8, maximum 128
+    return base + ((256-base)*extra+128)/256;
+}
+
 // Use a second, narrower hue range for orange-yellow midtones. Fade out
 // toward strongly red objects, deep shadows and low-chroma highlights.
 constexpr int amberBias(int y, int cb, int cr) {
@@ -93,7 +108,8 @@ inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch,
     return true;
 }
 
-inline bool finish(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch) {
+inline bool finish(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch,
+                   bool neutralPalette) {
     constexpr int radius = 4;
     if (!valid(y, uv, width, height, pitch, uvPitch)) return false;
     // Only five source rows are needed. Keep unmodified neighbours for
@@ -107,7 +123,7 @@ inline bool finish(uint16_t *y, uint16_t *uv, int width, int height, int pitch, 
             for (int x = 0; x < width; x += 2) {
                 const int lum = (out[x]+out[x+1]+out[pitch+x]+out[pitch+x+1]+2)/4;
                 const int u = chroma[x], v = chroma[x+1];
-                const int amount = warmth(lum, u, v);
+                const int amount = balance(lum, u, v, neutralPalette);
                 const int bias = amberBias(lum, u, v);
                 chroma[x] = u + (512-u)*amount/256 + bias/2;
                 chroma[x+1] = v + (512-v)*amount/256 - bias;

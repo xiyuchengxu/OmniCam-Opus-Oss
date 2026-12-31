@@ -15,6 +15,7 @@ import local.jiege.hook.gr.GrLmtRedirect;
 import local.jiege.hook.gr.GrPort;
 import local.jiege.hook.gr.GrStylePanelGuard;
 import local.jiege.hook.gallery.AddressNavigation;
+import local.jiege.hook.gallery.Raw50Gallery;
 import local.jiege.hook.gallery.BatchWatermark;
 import local.jiege.hook.gallery.WatermarkSeriesUnlock;
 import local.jiege.hook.guard.UnmountedGuard;
@@ -145,6 +146,7 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
             Symbols.install("gallery", classLoader, param.appInfo.sourceDir, param.appInfo.dataDir);
             AddressNavigation.installGallery(classLoader);
             if (isLafa()) {
+                Raw50Gallery.installGallery(classLoader);
                 // ROM's own palette SDK + editor; module only answers the feature switch and keeps
                 // the look-filter list.
                 GalleryPalettePort.installGallery(classLoader);

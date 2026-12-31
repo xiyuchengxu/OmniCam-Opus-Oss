@@ -20,7 +20,7 @@ public final class GrZoom {
     private static volatile boolean telePreview;
     private static native boolean nativeReady();
     private static native boolean nativeDetailReady();
-    private static native void nativePreview(float[] table, boolean xpan);
+    private static native void nativePreview(float[] table, boolean xpan, boolean neutralPalette);
 
     private GrZoom() {}
 
@@ -75,6 +75,55 @@ public final class GrZoom {
         }
     }
 
+    // 7.006.424 binds both format labels directly from u9.e.y, independently
+    // of CaptureParamView.G3(). Limit the override to this one text binding.
+    private static void installFormatLabel(ClassLoader loader, Class<?> mode) throws ReflectiveOperationException {
+        Class<?> top = loader.loadClass("uq.o");
+        Class<?> group = loader.loadClass("uq.k");
+        Class<?> label = loader.loadClass("ir.r");
+        Method bindTop = top.getDeclaredMethod("k0");
+        Method bindGroup = group.getDeclaredMethod("k0");
+        Method text = label.getDeclaredMethod("e", String.class);
+        if (top.getDeclaredField("A0").getType() != label || group.getDeclaredField("B0").getType() != label
+                || bindTop.getReturnType() != void.class || bindGroup.getReturnType() != void.class
+                || text.getReturnType() != void.class) return;
+
+        ThreadLocal<Object> binding = new ThreadLocal<>();
+        XC_MethodHook scope = new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                p.setObjectExtra(EXTRA, binding.get());
+                binding.set(p.thisObject);
+            }
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                Object previous = p.getObjectExtra(EXTRA);
+                if (previous == null) binding.remove();
+                else binding.set(previous);
+            }
+        };
+        XposedBridge.hookMethod(bindTop, scope);
+        XposedBridge.hookMethod(bindGroup, scope);
+        XposedBridge.hookMethod(text, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (!"JPG MAX".equals(p.args[0])) return;
+                Object option = binding.get();
+                if (option == null || !MasterM1Hook.compatibleCamera()) return;
+                try {
+                    String field = top.isInstance(option) ? "A0" : "B0";
+                    if (XposedHelpers.getObjectField(option, field) != p.thisObject
+                            || !"pref_raw_control_key".equals(XposedHelpers.callMethod(option, "s"))) return;
+                    // Follow the same live BaseMode as uq.k.P0, including cold start.
+                    Object camera = XposedHelpers.getObjectField(option, "w");
+                    Object host = XposedHelpers.callMethod(camera, "d0");
+                    Object state = XposedHelpers.getObjectField(host, "a");
+                    Object current = XposedHelpers.getObjectField(state, "a");
+                    if (current != null && current.getClass() == mode) p.args[0] = "JPG";
+                } catch (Throwable ignored) {
+                    // A detached option keeps its original label.
+                }
+            }
+        });
+    }
+
     public static void install(ClassLoader loader) throws ReflectiveOperationException {
         Class<?> mode = loader.loadClass("wm.i");
         Class<?> ui = loader.loadClass("com.oplus.camera.feature.zoom.ui.d2");
@@ -116,6 +165,35 @@ public final class GrZoom {
                 || lut.getDeclaredField("R").getType() != String.class
                 || lut.getDeclaredField("O").getType() != int.class
                 || lut.getDeclaredField("a").getType() != Object.class) throw new NoSuchFieldException("GR preview");
+        // Master and GR share the persisted format. GR hides JPG MAX but
+        // still queries it both for the session and when refreshing RAW_CONTROL.
+        // Mask only that choice on GR, preserving the Master preference.
+        Method full = loader.loadClass("wm.u").getDeclaredMethod("Qc");
+        Class<?> provider = loader.loadClass("nf.q$d");
+        Method fullView = loader.loadClass("com.oplus.camera.feature.captureparam.view.CaptureParamView")
+                .getDeclaredMethod("G3");
+        if (full.getReturnType() != boolean.class || fullView.getReturnType() != boolean.class)
+            throw new NoSuchMethodException("GR shared format");
+        XposedBridge.hookMethod(full, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (!p.hasThrowable() && p.thisObject.getClass() == mode
+                        && Boolean.TRUE.equals(p.getResult()) && MasterM1Hook.compatibleCamera()) p.setResult(false);
+            }
+        });
+        XposedBridge.hookMethod(fullView, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (p.hasThrowable() || !Boolean.TRUE.equals(p.getResult()) || !MasterM1Hook.compatibleCamera()) return;
+                try {
+                    Object owner = XposedHelpers.getObjectField(p.thisObject, "g");
+                    if (!provider.isInstance(owner)) return;
+                    Object presenter = XposedHelpers.getObjectField(owner, "a");
+                    if ("gr".equals(XposedHelpers.callMethod(presenter, "getCurrentModeName"))
+                            && "gr".equals(XposedHelpers.callMethod(presenter, "getCameraMode"))) p.setResult(false);
+                } catch (Throwable ignored) {
+                    // Preserve the stock result when leaving a disposed view.
+                }
+            }
+        });
         // The LUT cache compares type and sensor only. The same combination
         // can require a different transform after a switch between modes.
         // Correct each fresh cube before it is published to the render thread.
@@ -148,7 +226,11 @@ public final class GrZoom {
                 boolean xpan = "xpan".equals(name);
                 if (xpan && MasterM1Hook.calibratedXpan(current)) return;
                 if (!xpan && !correctTele(name, jpeg, telePreview)) return;
-                if (ready()) nativePreview(cube, xpan);
+                // 7.006.424 CombineLutHelper takes the four palette axes first.
+                boolean neutral = !xpan && Integer.valueOf(0).equals(p.args[0])
+                        && Integer.valueOf(0).equals(p.args[1]) && Integer.valueOf(0).equals(p.args[2])
+                        && Integer.valueOf(0).equals(p.args[3]);
+                if (ready()) nativePreview(cube, xpan, neutral);
             }
         });
 
@@ -247,5 +329,6 @@ public final class GrZoom {
                 }, 300);
             }
         });
+        installFormatLabel(loader, mode);
     }
 }

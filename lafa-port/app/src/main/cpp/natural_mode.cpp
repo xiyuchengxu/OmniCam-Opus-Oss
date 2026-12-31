@@ -578,12 +578,18 @@ Java_local_jiege_hook_gr_GrZoom_nativeReady(JNIEnv *, jclass) {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_local_jiege_hook_gr_GrZoom_nativePreview(JNIEnv *env, jclass, jfloatArray cube, jboolean xpan) {
+Java_local_jiege_hook_gr_GrZoom_nativePreview(JNIEnv *env, jclass, jfloatArray cube,
+                                             jboolean xpan, jboolean neutral) {
     if (!cube || env->GetArrayLength(cube) != 64*64*64*3) return;
     jfloat *rgb = env->GetFloatArrayElements(cube, nullptr);
     if (!rgb) return;
-    master_sdr::lookPreview<64>(rgb, xpan == JNI_TRUE);
+    master_sdr::lookPreview<64>(rgb, xpan == JNI_TRUE, neutral == JNI_TRUE);
     env->ReleaseFloatArrayElements(cube, rgb, 0);
+    if (!xpan) {
+        static std::atomic<unsigned> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 8)
+            __android_log_print(ANDROID_LOG_INFO, kTag, "gr tele neutral preview=%d", int(neutral));
+    }
 }
 
 inline bool isMasterMaxHdrActive() {
@@ -1181,6 +1187,27 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
         const bool hdr = grTele ? (grRequest & 2) != 0 : gMasterGainMapRequested.load();
         const bool night = (grRequest & 4) != 0;
         const float gain = grTele ? master_sdr::grLift(night) : master_sdr::baseGain(drcGain, hdr);
+        float day = 0.f, focalMm = 0.f;
+        uint8_t awb = 0;
+        int32_t sensitivity = 0;
+        int64_t exposure = 0;
+        uint8_t ae = 0;
+        if (!grTele && xpanGetApsMetadata && index >= 0 && index < 16) {
+            void *src = nullptr;
+            std::memcpy(&src, static_cast<const char *>(algoData) + 0xff8, sizeof(src));
+            auto get = [src](int key, auto &dest) {
+                void *val = nullptr;
+                size_t count = 0;
+                if (src && xpanGetApsMetadata(src, key, &val, &count) == 0 && count == 1 && val)
+                    std::memcpy(&dest, val, sizeof(dest));
+            };
+            get(ACAMERA_SENSOR_SENSITIVITY, sensitivity);
+            get(ACAMERA_SENSOR_EXPOSURE_TIME, exposure);
+            get(ACAMERA_CONTROL_AE_MODE, ae);
+            get(ACAMERA_CONTROL_AWB_MODE, awb);
+            get(ACAMERA_LENS_FOCAL_LENGTH, focalMm);
+            day = master_sdr::daylight(sensitivity, exposure, ae, focalMm);
+        }
         if (grTele) {
             float wb[2];
             auto *channels = static_cast<char *>(meta) + 0x74;
@@ -1195,7 +1222,15 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
             float matrix[9];
             auto *ccm = static_cast<char *>(meta) + 0x13c;
             std::memcpy(matrix, ccm, sizeof(matrix));
-            if (master_sdr::softenChroma(matrix)) std::memcpy(ccm, matrix, sizeof(matrix));
+            if (master_sdr::softenChroma(matrix)) {
+                if (!grTele && awb == ACAMERA_CONTROL_AWB_MODE_AUTO && day > 0.f) {
+                    for (int k = 0; k < 3; ++k) {
+                        matrix[k] *= 1.f - .011f * day;
+                        matrix[k+6] *= 1.f + .016f * day;
+                    }
+                }
+                std::memcpy(ccm, matrix, sizeof(matrix));
+            }
         }
         const bool supplied = orig[128] > 0 && orig[255] >= 1024;
         if (supplied) {
@@ -1211,7 +1246,7 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
             const int j = std::min(static_cast<int>(u), 255);
             const float y = orig[j] + (orig[j + 1] - orig[j]) * (u - j);
             // GR has a different BasicTone pass. The MAX shoulder crushes midtones here.
-            gammaY[i] = grTele ? master_sdr::grTone(y, night) : master_sdr::tone(y, gain, hdr);
+            gammaY[i] = grTele ? master_sdr::grTone(y, night) : master_sdr::maxTone(y, gain, hdr, day, focalMm);
         }
         // Two initial zero samples select the vendor's overbright built-in
         // gamma. Floor only those dark knots, below one 10-bit output step.
@@ -1220,9 +1255,10 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
         }
         static std::atomic<unsigned> masterGammaLogged{0};
         if (index == 0 && masterGammaLogged.fetch_add(1, std::memory_order_relaxed) < 12) {
-            char line[128];
-            std::snprintf(line, sizeof(line), "%s %s camx=%d drc=%.3f lift=%.3f",
-                          grTele ? "gr-tele" : "master-jpgmax", hdr ? "HDR" : "SDR", supplied, drcGain, gain);
+            char line[180];
+            std::snprintf(line, sizeof(line), "%s %s camx=%d drc=%.3f lift=%.3f day=%.3f iso=%d ms=%.3f ae=%u awb=%u",
+                          grTele ? "gr-tele" : "master-jpgmax", hdr ? "HDR" : "SDR", supplied, drcGain, gain,
+                          day, sensitivity, exposure / 1e6, unsigned(ae), unsigned(awb));
             hookProbe(line);
         }
         return ret;
@@ -1691,9 +1727,11 @@ static bool processGrTele(const void *output, bool prepare) {
     const size_t bytes = static_cast<size_t>(geo.stride)*geo.height;
     if (!memory.mapped(y, bytes, true) || !memory.mapped(uv, bytes/2, true)
             || (uv < y + bytes && y < uv + bytes/2)) return false;
-    const auto operation = prepare ? gr_tele::prepare : gr_tele::finish;
-    return operation(reinterpret_cast<uint16_t *>(y), reinterpret_cast<uint16_t *>(uv),
-                           geo.width, geo.height, geo.stride/2, strideUV/2);
+    auto *lum = reinterpret_cast<uint16_t *>(y);
+    auto *chroma = reinterpret_cast<uint16_t *>(uv);
+    if (prepare) return gr_tele::prepare(lum, chroma, geo.width, geo.height, geo.stride/2, strideUV/2);
+    return gr_tele::finish(lum, chroma, geo.width, geo.height, geo.stride/2, strideUV/2,
+                           grNeutralActive());
 }
 
 template <int Backend>
@@ -1709,8 +1747,11 @@ struct XpanBasicToneProbe {
             if (result == 0 && Backend == 0 && grFullToneActive()) {
                 const bool applied = processGrTele(output, false);
                 static std::atomic<unsigned> logged{0};
-                if (logged.fetch_add(1, std::memory_order_relaxed) < 6)
+                if (logged.fetch_add(1, std::memory_order_relaxed) < 6) {
                     hookProbe(applied ? "gr detail applied" : "gr detail skipped");
+                    __android_log_print(ANDROID_LOG_INFO, kTag, "gr tele neutral capture=%d applied=%d",
+                                        int(grNeutralActive()), int(applied));
+                }
             }
             return result;
         }

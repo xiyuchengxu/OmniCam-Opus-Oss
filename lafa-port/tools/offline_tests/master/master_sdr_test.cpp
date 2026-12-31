@@ -59,6 +59,27 @@ constexpr bool chromaOk() {
     return !softenChroma(bad) && bad[0] == 1;
 }
 static_assert(jpegROk());
+constexpr bool autoMaxOk(bool hdr, float day, float lens = 5.f) {
+    const float gain = baseGain(1.2f, hdr);
+    int prev = 0;
+    for (int y = 0; y <= 4095; ++y) {
+        const int v = maxTone(y, gain, hdr, day, lens);
+        if (v < prev || v > 4095 || (y >= 3400 && v > tone(y, gain, hdr))) return false;
+        if (day == 0 && v != tone(y, gain, hdr)) return false;
+        prev = v;
+    }
+    return day == 0 || prev < 4095;
+}
+static_assert(master_sdr::daylight(200,5000000,1) == 1.f && master_sdr::daylight(200,5000000,0) == 0.f);
+static_assert(master_sdr::daylight(800,12000000,1) == 0.f && master_sdr::daylight(0,5000000,1) == 0.f);
+static_assert(master_sdr::daylight(806,4997000,1,15.38f) == 1.f);
+static_assert(master_sdr::daylight(806,4997000,1,5.f) < .5f);
+static_assert(master_sdr::daylight(806,4997000,0,15.38f) == 0.f);
+static_assert(master_sdr::daylight(1600,10000000,1,15.38f) == 0.f);
+static_assert(maxTone(4095,2.7f,true,1.f) < 1600 && maxTone(4000,2.7f,true,1.f) < maxTone(4095,2.7f,true,1.f));
+static_assert(autoMaxOk(true,0.f,15.38f) && autoMaxOk(true,.5f,15.38f) && autoMaxOk(true,1.f,15.38f));
+static_assert(autoMaxOk(true,0.f) && autoMaxOk(true,.5f) && autoMaxOk(true,1.f));
+static_assert(autoMaxOk(false,0.f) && autoMaxOk(false,.5f) && autoMaxOk(false,1.f));
 static_assert(chromaOk());
 constexpr bool grTeleOk(bool night) {
     if (grTone(0, night) != 0 || grTone(4095, night) != 4095) return false;
@@ -75,7 +96,7 @@ constexpr bool previewOk(bool xpan) {
     float rgb[n*n*n*3]{};
     for (int i = 0; i < n*n*n; ++i)
         for (int c = 0, stride = 1; c < 3; ++c, stride *= n) rgb[3*i+c] = (i/stride)%n;
-    lookPreview<n>(rgb, xpan);
+    lookPreview<n>(rgb, xpan, true);
     for (int i = 0; i < n*n*n; ++i) {
         const float r = previewScale(xpan,0)*(i%n);
         const float g = previewScale(xpan,1)*((i/n)%n);
@@ -91,6 +112,44 @@ constexpr bool previewOk(bool xpan) {
     return true;
 }
 static_assert(previewOk(true) && previewOk(false));
+constexpr bool neutralPreviewOk() {
+    float r = .65f, g = .63f, b = .61f;
+    const float y = .2126f*r + .7152f*g + .0722f*b;
+    neutralPreview(r, g, b);
+    const float delta = .2126f*r + .7152f*g + .0722f*b - y;
+    if (delta < -.00001f || delta > .00001f || r-b > .02001f || !(r > g && g > b)) return false;
+    for (float red : {.2f, .5f, .61f, .99f}) {
+        r = red;
+        g = .60f; b = .61f;
+        neutralPreview(r, g, b);
+        if (r != red || g != .60f || b != .61f) return false;
+    }
+    r = .95f; g = .65f; b = .4f;
+    neutralPreview(r, g, b);
+    return r == .95f && g == .65f && b == .4f;
+}
+static_assert(neutralPreviewOk());
+// A constant cube makes the palette guard independent of the GR and XPAN
+// input scale. Only an unadjusted GR image should get the extra correction.
+constexpr bool palettePreviewOk(bool xpan, bool neutral) {
+    float cube[2*2*2*3]{};
+    for (int i = 0; i < 24; i += 3) {
+        cube[i] = .70f; cube[i+1] = .65f; cube[i+2] = .60f;
+    }
+    float r = cube[0], g = cube[1], b = cube[2];
+    if (!xpan) balancePreview(r, g, b);
+    lookPreview<2>(cube, xpan, neutral);
+    for (int i = 0; i < 24; i += 3) {
+        if (xpan || !neutral) {
+            if (cube[i] != r || cube[i+1] != g || cube[i+2] != b) return false;
+        } else if (!(cube[i] < r && cube[i+2] > b && cube[i] > cube[i+1] && cube[i+1] > cube[i+2])) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(palettePreviewOk(true, true) && palettePreviewOk(true, false));
+static_assert(palettePreviewOk(false, true) && palettePreviewOk(false, false));
 static_assert(previewScale(true, 0) == previewScale(true, 2) && previewScale(true, 1) == 0.68f);
 static_assert(previewScale(false, 0) < previewScale(false, 1) && previewScale(false, 1) < previewScale(false, 2));
 static_assert(gr_tele::frame(37, 4, 3) && !gr_tele::frame(37, 2, 0));
@@ -116,6 +175,13 @@ static_assert(gr_tele::detail(400, 100, 510, 400, 400) > 400);
 static_assert(gr_tele::detail(240, 100, 510, 240, 240) < 240);
 static_assert(gr_tele::detail(0, 900, 900, 900, 900) == 0);
 static_assert(gr_tele::detail(1023, 0, 0, 0, 0) == 1023);
+static_assert(gr_tele::balance(920, 480, 544, true) == 224);
+static_assert(gr_tele::balance(500, 496, 528, true) == 128);
+static_assert(gr_tele::balance(500, 496, 528, false) == 0);
+static_assert(gr_tele::balance(500, 528, 496, true) == 0);
+static_assert(gr_tele::balance(500, 496, 560, true) == 0);
+static_assert(gr_tele::balance(100, 496, 528, true) == 0);
+static_assert(gr_tele::balance(920, 370, 590, true) == 0);
 static_assert(gr_tele::warmth(920, 472, 545) == 192);
 static_assert(gr_tele::warmth(550, 472, 545) == 0 && gr_tele::warmth(920, 600, 430) == 0);
 static_assert(gr_tele::warmth(920, 506, 518) == 96);

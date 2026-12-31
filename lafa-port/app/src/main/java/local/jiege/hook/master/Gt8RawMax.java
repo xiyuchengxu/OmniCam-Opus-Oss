@@ -15,6 +15,11 @@ final class Gt8RawMax {
     private String route;
     private boolean matched;
     private String main;
+    private String full;
+
+    synchronized void fullResolution(long id, String report) {
+        if (id > 0 && id == identity) full = report;
+    }
 
     static boolean superRawEnabled(Object flag) {
         // ParameterKeys.getFlagState encodes booleans as "1" / "0" in the GT8 SDK.
@@ -42,6 +47,7 @@ final class Gt8RawMax {
     }
 
     synchronized String receipt(int width, int height) {
+        if (full != null) return full + (matched ? " · 存储回调已匹配" : " · 存储标识未核验");
         String result = "RAW MAX 存储回调 " + width + "×" + height;
         if (!matched) return result + " · 未匹配 APS 标识，未核验 DNG";
         return result + (main == null ? " · 未取得 DNG 主图尺寸" : " · DNG 主图 " + main)

@@ -34,6 +34,8 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     val m1Enabled = store.get(ModuleSettings.GT8_MASTER_M1_ENABLE)
     val m1Lmt = store.get(ModuleSettings.GT8_MASTER_M1_PREVIEW_LMT)
     var jpgMax by remember(store) { mutableStateOf(store.get(ModuleSettings.GT8_MASTER_JPG_MAX)) }
+    var rawCompat by remember(store) { mutableStateOf(store.get(ModuleSettings.GT8_MASTER_RAW_COMPAT)) }
+    var raw50 by remember(store) { mutableStateOf(store.get(ModuleSettings.GT8_MASTER_RAW_50)) }
     var querying by remember { mutableStateOf(false) }
     var checkText by remember { mutableStateOf<String?>(null) }
     var m1StatusText by remember { mutableStateOf<String?>(null) }
@@ -148,7 +150,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     }
 
     UiGroup(
-        title = "大师模式（R21 实验）",
+        title = "大师模式（R23 实验）",
         footer = "沿用原厂「专业」入口，可与 POP、XPAN 和哈苏超清同时开启。切换时会停止相机，请先等照片保存完成。",
     ) {
         CouiSwitchRow(
@@ -231,10 +233,34 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 key = ModuleSettings.GT8_MASTER_RAW_COMPAT,
                 enabled = !busy,
                 title = "大师 RAW 兼容（实验）",
-                summary = "普通 RAW 优先嵌入全分辨率预览，内存不足时降级。RAW MAX 使用本机 Super RAW，分辨率以实际输出为准。未收到匹配存储回调时会暂停后续 RAW。",
+                summary = "普通 RAW 优先嵌入全分辨率预览，内存不足时降级。RAW MAX 默认使用本机 Super RAW。未收到匹配存储回调时会暂停后续 RAW。",
                 onChange = {
+                    rawCompat = it
                     lastReceipt = null
                     m1StatusText = "RAW / RAW MAX 设置已更新，请重开相机后刷新回执"
+                },
+            )
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.GT8_MASTER_RAW_50,
+                enabled = !busy && rawCompat,
+                title = "RAW MAX 保存 5000 万像素（实验）",
+                summary = "主摄和长焦使用完整传感器视角，推荐 0.9× 和 2.7×。默认取一帧保存，每张约 100 MB。关闭后恢复原厂 1250 万 Super RAW。普通 RAW 不受影响。",
+                onChange = {
+                    raw50 = it
+                    lastReceipt = null
+                    m1StatusText = "RAW MAX 分辨率已更新，请重开相机"
+                },
+            )
+            SettingSwitch(
+                store = store,
+                key = ModuleSettings.GT8_MASTER_RAW_50_PAIR,
+                enabled = !busy && rawCompat && raw50,
+                title = "5000 万 RAW MAX 双帧降噪（实验）",
+                summary = "适合固定机位拍静物。曝光相同时合并稳定区域，按传感器位置重建 Bayer，减轻噪点和锯齿。未匹配时保留单帧。可在运行时回执中查看实际结果。",
+                onChange = {
+                    lastReceipt = null
+                    m1StatusText = "双帧降噪已更新，请重开相机"
                 },
             )
         }
@@ -263,7 +289,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 onClick = if (busy) null else ({
                     val ok = runCatching {
                         val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
-                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R21", "GT8 M1 R21\n$receipt"))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R23", "GT8 M1 R23\n$receipt"))
                     }.isSuccess
                     if (!ok) Toast.makeText(context, "未能复制回执", Toast.LENGTH_SHORT).show()
                 }),

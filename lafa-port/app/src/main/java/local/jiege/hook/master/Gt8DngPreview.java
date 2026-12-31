@@ -24,11 +24,17 @@ final class Gt8DngPreview {
     /** Little-endian uncompressed Bayer, two bytes per site with no row padding. */
     static final class Layout {
         final int width, height, first, white;
-        final float[] black, wb, matrix;
+        final float[] black, wb, matrix, display;
         final int[] cfa;
 
-        private Layout(int width, int height, int first, int white, float[] black, float[] wb,
-                       float[] matrix, int[] cfa) {
+        Layout(int width, int height, int first, int white, float[] black, float[] wb,
+               float[] matrix, int[] cfa) {
+            this(width, height, first, white, black, wb, matrix, cfa, null);
+        }
+
+        Layout(int width, int height, int first, int white, float[] black, float[] wb,
+               float[] matrix, int[] cfa, float[] display) {
+            this.display = display;
             this.width = width;
             this.height = height;
             this.first = first;
@@ -325,7 +331,7 @@ final class Gt8DngPreview {
 
     // Bitmap.compress produces baseline, 8-bit, three-component JPEG. Read the SOF sampling
     // factors instead of assuming every encoder uses the same chroma subsampling.
-    private static int jpegSampling(byte[] jpeg, int w, int h) {
+    static int jpegSampling(byte[] jpeg, int w, int h) {
         ByteBuffer b = ByteBuffer.wrap(jpeg);
         if (u16(b, 0) != 0xffd8 || u16(b, jpeg.length - 2) != 0xffd9) return 0;
         int sampling = 0;

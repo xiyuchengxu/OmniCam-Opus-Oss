@@ -63,6 +63,7 @@ std::atomic<bool> fullLmtReady{false};
 thread_local void *fullLmtData;
 std::atomic<bool> paramsBound{false};
 thread_local bool grFullTone;
+thread_local bool grNeutral;
 thread_local bool grMultiFrame;
 
 void *requestParams(void *data) {
@@ -106,12 +107,24 @@ bool livePhoto(void *params) {
     }
 }
 
+constexpr const char *paletteKeys[] = {"master_mode_cold_warm", "master_mode_cyan_magenta",
+                                       "master_mode_saturation", "master_mode_contrast"};
+
+// Unknown or missing controls must retain the previous GR rendering.
+bool grNeutralPalette(void *params) {
+    if (!params || !getParam) return false;
+    try {
+        for (const char *key : paletteKeys) if (getParam(params, key) != "0") return false;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool adjustedPalette(void *params) {
-    constexpr const char *keys[] = {"master_mode_cold_warm", "master_mode_cyan_magenta",
-                                    "master_mode_saturation", "master_mode_contrast"};
     try {
         bool adjusted = false;
-        for (const char *key : keys) {
+        for (const char *key : paletteKeys) {
             const auto value = getParam(params, key);
             if (value.empty()) continue;
             int axis = 0;
@@ -166,9 +179,10 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
     // buffer. Only the final full-size vignette pass runs once per image.
     if (stage == 0 && steps.size() == 1 && steps.front() == "vig" && grTeleFlags(data)) {
         struct Restore {
-            bool old;
-            ~Restore() { grFullTone = old; }
-        } restore{std::exchange(grFullTone, true)};
+            bool old, oldNeutral;
+            ~Restore() { grFullTone = old; grNeutral = oldNeutral; }
+        } restore{std::exchange(grFullTone, true),
+                  std::exchange(grNeutral, grNeutralPalette(requestParams(data)))};
         return originalBasicToneProcess(tone, data, stage, steps, flags);
     }
     if (fullLmtReady.load() && stage == 0 && steps.size() == 1 && steps.front() == "odt") {
@@ -381,5 +395,6 @@ int grTeleFlags(void *data) {
     }
 }
 bool grFullToneActive() { return grFullTone; }
+bool grNeutralActive() { return grNeutral; }
 bool grMultiFrameActive() { return grMultiFrame; }
 bool grLmtReady() { return fullLmtReady.load() && grParamsReady() && setParam; }

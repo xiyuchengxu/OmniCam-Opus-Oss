@@ -118,6 +118,20 @@ final class Gt8BayerPreview {
         return result;
     }
 
+    static float[] captureMatrix(float[] matrix) {
+        if (matrix == null || matrix.length != 9) return null;
+        float[] normalized = new float[9];
+        for (int i = 0; i < 9; i += 3) {
+            float sum = matrix[i] + matrix[i+1] + matrix[i+2];
+            if (!(sum >= 0.85f && sum <= 1.15f && matrix[i+i/3] > 0.40f)) return null;
+            for (int j = i; j < i+3; j++) {
+                normalized[j] = matrix[j] / sum;
+                if (!(Math.abs(normalized[j]) < 3.5f)) return null;
+            }
+        }
+        return normalized;
+    }
+
     private void load(int y, float[] row) {
         for (int x = 0, p = base(y); x < w; x++, p += 4) {
             row[x] = read(p, 0);
@@ -217,7 +231,7 @@ final class Gt8BayerPreview {
     }
 
     boolean render(boolean autoExposure, Rows output) {
-        float[] c = colorMatrix(raw.matrix);
+        float[] c = raw.display == null ? colorMatrix(raw.matrix) : raw.display;
         if (c == null) return false;
         int[] curve = displayCurve(autoExposure), pixels = new int[w];
         float[][] rows = new float[3][3*w];
