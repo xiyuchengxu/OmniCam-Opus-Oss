@@ -1,48 +1,34 @@
+# Plain JVM regression tests. Run a Gradle build once to populate the offline cache.
 $ErrorActionPreference = 'Stop'
-# Offline tests for the normal filter catalog and group injection (plain JVM).
-$project = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$sdk = (Get-Content (Join-Path $project 'local.properties') | Where-Object { $_ -like 'sdk.dir=*' }) -replace '^sdk.dir=', ''
-$android = Get-ChildItem (Join-Path $sdk 'platforms') -Directory | Sort-Object { [int]($_.Name -replace '\D', '') } -Descending |
+$project = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$sdk = $env:ANDROID_HOME
+$properties = Join-Path $project 'local.properties'
+if (Test-Path -LiteralPath $properties) {
+    $entry = Get-Content -LiteralPath $properties | Where-Object { $_ -like 'sdk.dir=*' } | Select-Object -First 1
+    if ($entry) { $sdk = $entry.Substring(8).Replace('\:', ':').Replace('\\', '\') }
+}
+if (!$sdk) { throw 'Set ANDROID_HOME or sdk.dir in local.properties' }
+$android = Get-ChildItem (Join-Path $sdk 'platforms') -Directory |
+    Where-Object { $_.Name -match '^android-37(\.0)?$' } |
     ForEach-Object { Join-Path $_.FullName 'android.jar' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (!$android) { throw 'Install Android SDK Platform 37' }
+
+# Use the real app classes so new hook and OCR dependencies are resolved by Gradle.
+& (Join-Path $project 'gradlew.bat') -p $project --offline --console=plain :app:compileDebugJavaWithJavac
+if ($LASTEXITCODE -ne 0) { throw 'Debug Java compilation failed' }
+$classes = Join-Path $project 'app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes'
 $xposed = Join-Path $project 'app/libs/api-82.jar'
-$out = Join-Path $env:TEMP 'jiege_offline_tests'
-Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $out | Out-Null
+$out = Join-Path $project 'build/gt8-filter-tests'
+New-Item -ItemType Directory -Path $out -Force | Out-Null
 
-# api-82.jar is compile-only stubs; the tests run against a reflection stand-in (shim/) first.
-& javac -encoding UTF-8 -d $out -cp $xposed (Join-Path $PSScriptRoot 'shim/de/robv/android/xposed/XposedHelpers.java')
-if ($LASTEXITCODE -ne 0) { throw 'shim compile failed' }
-
-$sources = @(Get-ChildItem (Join-Path $project 'app/src/main/java/local/jiege/hook/filters') -Filter *.java | ForEach-Object FullName)
-$sources += @(Get-ChildItem (Join-Path $project 'app/src/main/java/local/jiege/hook/master') -Filter *.java | ForEach-Object FullName)
-$sources += @(Get-ChildItem (Join-Path $project 'app/src/main/java/local/jiege/master') -Filter *.java | ForEach-Object FullName)
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Log.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Diagnostics.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/DiagnosticsContract.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Settings.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/DataStore.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Reflection.java')
-# FilterGroupInjector reaches the camera through Symbols (DexKit-backed); compile against the DexKit AAR.
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/Symbols.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/common/SymbolSearch.java')
-$dexkitAar = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle/caches/modules-2/files-2.1/org.luckypray/dexkit') -Recurse -Filter 'dexkit-*.aar' |
-    Where-Object { $_.Name -notlike '*sources*' } | Sort-Object Name -Descending | Select-Object -First 1
-if (-not $dexkitAar) { throw 'DexKit AAR not in the Gradle cache (run a Gradle build once)' }
-& tar -xf $dexkitAar.FullName -C $out classes.jar
-if ($LASTEXITCODE -ne 0) { throw 'DexKit classes not extracted' }
-$kotlin = Get-ChildItem (Join-Path $env:USERPROFILE '.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib') -Recurse -Filter 'kotlin-stdlib-2*.jar' |
-    Where-Object { $_.Name -notlike '*sources*' } | Select-Object -First 1
-if (-not $kotlin) { throw 'kotlin-stdlib not in the Gradle cache' }
-$xposed = "$xposed;$(Join-Path $out 'classes.jar');$($kotlin.FullName)"
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/ModuleSettings.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/hook/watermark/JpegModelPatcher.java')
-$sources += (Join-Path $project 'app/src/main/java/local/jiege/settings/ModelPresets.java')
-$sources += (Join-Path $PSScriptRoot 'FiltersOfflineTest.java')
-$sources += (Join-Path $PSScriptRoot 'JpegModelPatcherOfflineTest.java')
-# Compile all hooks against the real API. Only JVM execution uses the reflection shim.
-& javac -encoding UTF-8 -d $out -cp "$xposed;$android;$out" $sources
-if ($LASTEXITCODE -ne 0) { throw 'offline test compile failed' }
-& java '-Dfile.encoding=UTF-8' -cp "$out;$xposed;$android" FiltersOfflineTest
-if ($LASTEXITCODE -ne 0) { throw 'offline tests failed' }
-& java '-Dfile.encoding=UTF-8' -cp "$out;$xposed;$android" JpegModelPatcherOfflineTest
-if ($LASTEXITCODE -ne 0) { throw 'JPEG model tests failed' }
+# Keep the reflection shim ahead of Xposed's compile-only stubs at runtime.
+$cp = "$classes;$xposed;$android"
+$sources = @('shim/de/robv/android/xposed/XposedHelpers.java', 'FiltersOfflineTest.java',
+    'JpegModelPatcherOfflineTest.java', 'gallery/Raw50DetailsTest.java') |
+    ForEach-Object { Join-Path $PSScriptRoot $_ }
+& javac --release 17 -encoding UTF-8 -d $out -cp $cp $sources
+if ($LASTEXITCODE -ne 0) { throw 'Offline test compilation failed' }
+foreach ($test in 'FiltersOfflineTest', 'JpegModelPatcherOfflineTest', 'local.jiege.hook.gallery.Raw50DetailsTest') {
+    & java '-Dfile.encoding=UTF-8' -cp "$out;$cp" $test
+    if ($LASTEXITCODE -ne 0) { throw "$test failed" }
+}

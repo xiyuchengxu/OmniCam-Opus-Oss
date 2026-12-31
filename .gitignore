@@ -7,3 +7,4 @@ local.properties
 *.keystore
 *.jks
 __pycache__/
+/lafa-port/tools/offline_tests/master/offline_gt8_master_state_result.json
