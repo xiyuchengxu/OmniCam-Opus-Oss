@@ -25,6 +25,27 @@ constexpr int detail(int y, int left, int right, int up, int down) {
                            std::min(limit, std::max(0, hi - y)));
 }
 
+// Recover local contrast lost to the six-frame denoiser before APS scales the
+// image. Both scales read the same frame. Ignore isolated noise on flat
+// areas and keep strong edges within the surrounding luminance range.
+constexpr int mfnrDetail(int y, int nearSum, int l, int r, int u, int d) {
+    const int lo = std::min(std::min(l, r), std::min(u, d));
+    const int hi = std::max(std::max(l, r), std::max(u, d));
+    const int nearY = (nearSum + 2) / 4;
+    const int range = std::max(hi, nearY) - std::min(lo, nearY);
+    if (range <= 10 || y <= 16 || y >= 1007) return y;
+    const int wide = 4*y - l - r - u - d;
+    const int fine = 4*y - nearSum;
+    // Strength falls off for conflicting directions (e.g. a hot pixel beside
+    // a dark line). Allow just a few extra levels on low-contrast fine strokes.
+    const int amount = (wide*7 + std::clamp(fine, -224, 224)*9) / 16;
+    const int limit = std::min({(range - 10) / 2, 94, (1023-y)/2, y/2});
+    const int pad = std::min({10, range/5, std::max(0, (216 - range)/8)});
+    const int up = std::min(limit, std::max(0, std::max(hi, nearY) - y + pad));
+    const int down = std::min(limit, std::max(0, y - std::min(lo, nearY) + pad));
+    return y + std::clamp(amount, -down, up);
+}
+
 // Fade out the residual amber cast in near-neutral, bright material.
 // Leave coloured objects, grayscale, blue shadows and skin midtones alone.
 constexpr int warmth(int y, int cb, int cr) {
@@ -109,11 +130,10 @@ inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch,
 }
 
 inline bool finish(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch,
-                   bool neutralPalette) {
-    constexpr int radius = 4;
+                   bool neutralPalette, bool mfnr = false) {
+    const int radius = mfnr ? 6 : 4;
     if (!valid(y, uv, width, height, pitch, uvPitch)) return false;
-    // Only five source rows are needed. Keep unmodified neighbours for
-    // vertical comparisons even when the destination aliases the input.
+    // Keep a ring of source rows for vertical comparisons during in-place processing.
     std::unique_ptr<uint16_t[]> rows(new(std::nothrow) uint16_t[(radius+1)*width]);
     if (!rows) return false;
     for (int row = 0; row < height; ++row) {
@@ -134,8 +154,16 @@ inline bool finish(uint16_t *y, uint16_t *uv, int width, int height, int pitch, 
         if (row < radius || row >= height-radius) continue;
         const auto *above = rows.get() + ((row-radius) % (radius+1))*width;
         const auto *below = out + radius*pitch;
-        for (int x = radius; x < width-radius; ++x) {
-            out[x] = detail(src[x], src[x-radius], src[x+radius], above[x], below[x]);
+        if (mfnr) {
+            const auto *up2 = rows.get() + ((row-2) % (radius+1))*width;
+            const auto *down2 = out + 2*pitch;
+            for (int x = radius; x < width-radius; ++x) {
+                const int nearSum = src[x-2] + src[x+2] + up2[x] + down2[x];
+                out[x] = mfnrDetail(src[x], nearSum, src[x-radius], src[x+radius], above[x], below[x]);
+            }
+        } else {
+            for (int x = radius; x < width-radius; ++x)
+                out[x] = detail(src[x], src[x-radius], src[x+radius], above[x], below[x]);
         }
     }
     return true;

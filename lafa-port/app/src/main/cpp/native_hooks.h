@@ -92,6 +92,7 @@ int grTeleFlags(void *data);
 bool grFullToneActive();
 bool grNeutralActive();
 bool grMultiFrameActive();
+bool grMfnrOutputActive();
 bool grLmtReady();
 
 // 21mm probe (wide21_probe.cpp): logs the APS crop helpers while files/jiege/wide21e exists.

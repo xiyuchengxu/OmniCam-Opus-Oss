@@ -150,7 +150,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     }
 
     UiGroup(
-        title = "大师模式（R23 实验）",
+        title = "大师模式（R26 实验）",
         footer = "沿用原厂「专业」入口，可与 POP、XPAN 和哈苏超清同时开启。切换时会停止相机，请先等照片保存完成。",
     ) {
         CouiSwitchRow(
@@ -289,7 +289,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 onClick = if (busy) null else ({
                     val ok = runCatching {
                         val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
-                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R23", "GT8 M1 R23\n$receipt"))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R26", "GT8 M1 R26\n$receipt"))
                     }.isSuccess
                     if (!ok) Toast.makeText(context, "未能复制回执", Toast.LENGTH_SHORT).show()
                 }),

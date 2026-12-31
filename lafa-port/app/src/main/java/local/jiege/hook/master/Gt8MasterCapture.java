@@ -393,6 +393,7 @@ final class Gt8MasterCapture {
         XposedBridge.hookMethod(addFrameAndProcess, new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
                 if (p.args.length == 0 || !(p.args[0] instanceof Long ts)) return;
+                bridge.observeGr(p.thisObject, ts);
                 if (bridge.interceptAddFrameAndProcess(p.thisObject, ts)) {
                     p.setResult(null);
                 }
@@ -1023,6 +1024,43 @@ final class Gt8MasterCapture {
                 drainDeferred.invoke(adapter, true);
             } catch (Throwable error) {
                 XposedBridge.log("[GT8Raw50] drain " + error);
+            }
+        }
+
+        // Borrow only this callback's image. APS owns the image and its buffer.
+        // Never take an image out of the queue or consume a RAW callback for GR.
+        void observeGr(Object adapter, long ts) {
+            try {
+                if (adapter == null || !local.jiege.hook.gr.GrZoom.isTeleJpeg()
+                        || !MasterM1Hook.compatibleCamera() || abortField.getBoolean(adapter)) return;
+                Object lock = queueLockField.get(adapter);
+                if (lock == null) return;
+                synchronized (lock) {
+                    if (!(processMapField.get(adapter) instanceof Map<?, ?> map)) return;
+                    Object category = map.get(ts);
+                    if (category == null || !Boolean.TRUE.equals(categoryIsValid.invoke(category))) return;
+                    Object meta = categoryMetaItemField.get(category);
+                    if (meta == null || !(categoryImageListField.get(category) instanceof List<?> images)
+                            || images.size() != 1) return;
+                    Object request = extractRequestTag(metaItemGet.invoke(meta, keyCameraRequestTag));
+                    if (request == null || !"gr_mode".equals(reqTagCaptureModeField.get(request))
+                            || !"none".equals(reqTagRawValueField.get(request))
+                            || reqTagBurstShotField.getBoolean(request) || reqTagRequestNumField.getInt(request) != 6
+                            || !(metaItemGet.invoke(meta, keyMergeNumber) instanceof Number n) || n.intValue() != 6
+                            || !(metaItemGet.invoke(meta, keyMergeIdentity) instanceof Number id)
+                            || id.longValue() <= 0) return;
+                    Object buffer = imageItemBufferField.get(images.get(0));
+                    if (buffer == null || !Integer.valueOf(ImageFormat.RAW10).equals(imageBufferGetFormat.invoke(buffer))
+                            || !(imageBufferGetImage.invoke(buffer) instanceof Image image)
+                            || image.getFormat() != ImageFormat.RAW10 || image.getWidth() != 4096 || image.getHeight() != 3072)
+                        return;
+                    Image.Plane p = image.getPlanes()[0];
+                    java.nio.ByteBuffer b = p.getBuffer().duplicate();
+                    if (b.isDirect() && b.position() == 0 && image.getTimestamp() == ts)
+                        local.jiege.hook.gr.GrDetail.observe(id.longValue(), ts, b.slice(), p.getRowStride());
+                }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                // A missing optional guide must never block the stock capture.
             }
         }
 

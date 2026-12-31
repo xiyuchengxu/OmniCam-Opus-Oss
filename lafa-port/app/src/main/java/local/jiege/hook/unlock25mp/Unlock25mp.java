@@ -290,6 +290,8 @@ public final class Unlock25mp {
         for (String key : BAN) remove(and, key);
         if (force) for (String key : FORCE_BAN) remove(and, key);
         widenZoom(and);
+        Log.i(TAG, "zoom windows: main " + ZOOM_MAIN[0] + "-" + ZOOM_MAIN[1] + ", tele "
+            + ZOOM_TELE[0] + "-" + ZOOM_TELE[1]);
 
         int expected = before - BAN.length - (force ? FORCE_BAN.length : 0);
         if (and.length() != expected) {
@@ -300,8 +302,11 @@ public final class Unlock25mp {
         return tree.toString();
     }
 
-    /** Narrows the stock zoom window to 1x / 3x with a little slack; 2x must not match. */
-    private static void widenZoom(JSONObject and) throws Exception {
+    // Pipeline numbers are APS roles, not camera2 sensor IDs. At 2.7x
+    // auto macro can keep the label while switching back to rear_main.
+    // The tele remosaic plan then crops the deferred image to the wrong
+    // corner of the wide sensor, even though the quick JPEG looks right.
+    static void widenZoom(JSONObject and) throws Exception {
         JSONObject window = and.getJSONObject("or");
         int branches = 0;
         for (Iterator<String> keys = window.keys(); keys.hasNext();) {
@@ -315,13 +320,15 @@ public final class Unlock25mp {
                 throw new IOException("zoom branch " + key + " is not a zoomRatio window");
             }
             double[] target = gt.optDouble(1, 0) < 2 ? ZOOM_MAIN : ZOOM_TELE;
+            if (target == ZOOM_TELE) {
+                if (branch.has("eq")) expect(branch, "eq", "currentPipeline", 2);
+                else branch.put("eq", new JSONArray().put("currentPipeline").put(2));
+            }
             gt.put(1, target[0]);
             lt.put(1, target[1]);
             branches++;
         }
         if (branches != 2) throw new IOException("zoom window has " + branches + " branches, expected 2");
-        Log.i(TAG, "zoom windows: main " + ZOOM_MAIN[0] + "-" + ZOOM_MAIN[1] + ", tele "
-            + ZOOM_TELE[0] + "-" + ZOOM_TELE[1]);
     }
 
 
@@ -351,6 +358,7 @@ public final class Unlock25mp {
         }
         expectZoom(and, "and2", ZOOM_MAIN);
         expectZoom(and, "and", ZOOM_TELE);
+        expect(and.getJSONObject("or").getJSONObject("and"), "eq", "currentPipeline", 2);
         return "iso " + iso + ", shutter " + shutterMs + " ms, force " + force + ", "
             + and.length() + " conditions";
     }

@@ -35,6 +35,7 @@
 #include "native_hooks.h"
 #include "master_sdr.h"
 #include "gr_tele.h"
+#include "gr_texture.h"
 #include "xpan_limits.h"
 
 namespace {
@@ -1730,8 +1731,10 @@ static bool processGrTele(const void *output, bool prepare) {
     auto *lum = reinterpret_cast<uint16_t *>(y);
     auto *chroma = reinterpret_cast<uint16_t *>(uv);
     if (prepare) return gr_tele::prepare(lum, chroma, geo.width, geo.height, geo.stride/2, strideUV/2);
-    return gr_tele::finish(lum, chroma, geo.width, geo.height, geo.stride/2, strideUV/2,
-                           grNeutralActive());
+    if (!gr_tele::finish(lum, chroma, geo.width, geo.height, geo.stride/2, strideUV/2,
+                         grNeutralActive(), grMfnrOutputActive())) return false;
+    if (grMfnrOutputActive()) gr_texture::apply(lum, geo.width, geo.height, geo.stride/2);
+    return true;
 }
 
 template <int Backend>
@@ -1749,8 +1752,8 @@ struct XpanBasicToneProbe {
                 static std::atomic<unsigned> logged{0};
                 if (logged.fetch_add(1, std::memory_order_relaxed) < 6) {
                     hookProbe(applied ? "gr detail applied" : "gr detail skipped");
-                    __android_log_print(ANDROID_LOG_INFO, kTag, "gr tele neutral capture=%d applied=%d",
-                                        int(grNeutralActive()), int(applied));
+                    __android_log_print(ANDROID_LOG_INFO, kTag, "gr tele neutral capture=%d applied=%d mfnr6=%d",
+                                        int(grNeutralActive()), int(applied), int(grMfnrOutputActive()));
                 }
             }
             return result;

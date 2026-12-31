@@ -14,6 +14,7 @@ add_library(jiege_native SHARED
     ccm_dump.cpp
     hdrt_dump.cpp
     gr_basictone.cpp
+    gr_texture.cpp
     pop_path_remap.cpp
     natural_mode.cpp
     natural_toning.cpp

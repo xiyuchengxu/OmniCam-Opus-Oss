@@ -2,6 +2,7 @@
 #include <atomic>
 #include <charconv>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <link.h>
 #include <string>
@@ -10,6 +11,7 @@
 
 #include "native_hooks.h"
 #include "gr_tele.h"
+#include "gr_texture.h"
 #include "pop_front_uhdr_graph.h"
 
 namespace {
@@ -65,6 +67,7 @@ std::atomic<bool> paramsBound{false};
 thread_local bool grFullTone;
 thread_local bool grNeutral;
 thread_local bool grMultiFrame;
+thread_local bool grMfnrOutput;
 
 void *requestParams(void *data) {
     if (!data) return nullptr;
@@ -177,12 +180,39 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
     } frame{std::exchange(grMultiFrame, prepare)};
     // The GR graph runs LMT twice and once more on a small quick-view
     // buffer. Only the final full-size vignette pass runs once per image.
-    if (stage == 0 && steps.size() == 1 && steps.front() == "vig" && grTeleFlags(data)) {
+    const int tele = stage == 0 && steps.size() == 1 && steps.front() == "vig" ? grTeleFlags(data) : 0;
+    if (tele) {
+        // Only inspect the frame count on the full output. A missing field
+        // must not affect the LMT, exposure, or other GR processing.
+        bool sixFrames = false;
+        auto *params = requestParams(data);
+        if ((tele & 8) && params) {
+            try { sixFrames = getParam(params, "capture_mfnr_num") == "6"; }
+            catch (...) { sixFrames = false; }
+        }
+        int64_t identity = 0;
+        int orientation = -1;
+        float zoom = 0;
+        if (sixFrames) {
+            try {
+                auto parse = [](const std::string &s, auto &target) {
+                    auto result = std::from_chars(s.data(), s.data()+s.size(), target);
+                    return result.ec == std::errc{} && result.ptr == s.data()+s.size();
+                };
+                const auto ratio = getParam(params, "zoom_ratio");
+                char *end = nullptr;
+                zoom = std::strtof(ratio.c_str(), &end);
+                if (end != ratio.c_str()+ratio.size() || !parse(getParam(params, "orientation"), orientation) ||
+                        !parse(getParam(params, "identity"), identity)) identity = 0;
+            } catch (...) { identity = 0; }
+        }
+        gr_texture::Scope shot(identity, orientation, zoom);
         struct Restore {
-            bool old, oldNeutral;
-            ~Restore() { grFullTone = old; grNeutral = oldNeutral; }
+            bool old, oldNeutral, oldMfnr;
+            ~Restore() { grFullTone = old; grNeutral = oldNeutral; grMfnrOutput = oldMfnr; }
         } restore{std::exchange(grFullTone, true),
-                  std::exchange(grNeutral, grNeutralPalette(requestParams(data)))};
+                  std::exchange(grNeutral, grNeutralPalette(params)),
+                  std::exchange(grMfnrOutput, sixFrames)};
         return originalBasicToneProcess(tone, data, stage, steps, flags);
     }
     if (fullLmtReady.load() && stage == 0 && steps.size() == 1 && steps.front() == "odt") {
@@ -397,4 +427,5 @@ int grTeleFlags(void *data) {
 bool grFullToneActive() { return grFullTone; }
 bool grNeutralActive() { return grNeutral; }
 bool grMultiFrameActive() { return grMultiFrame; }
+bool grMfnrOutputActive() { return grMfnrOutput; }
 bool grLmtReady() { return fullLmtReady.load() && grParamsReady() && setParam; }

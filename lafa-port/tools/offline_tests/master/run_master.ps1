@@ -41,6 +41,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Config tests failed' }
 $javac = Join-Path $project 'app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes'
 $xposed = Join-Path $project 'app/libs/api-82.jar'
 $bridgeCp = "$javac;$out;$platform;$xposed"
+$macroCp = "$jar;$bridgeCp"
+javac --release 17 -Xlint:all -Werror -encoding UTF-8 -d $out -cp $macroCp (Join-Path $PSScriptRoot 'Gt8MacroWindowTest.java')
+if ($LASTEXITCODE -ne 0) { throw 'Macro rule test compile failed' }
+java -cp $macroCp local.jiege.hook.unlock25mp.Gt8MacroWindowTest
+if ($LASTEXITCODE -ne 0) { throw 'Macro rule test failed' }
 foreach ($test in 'Gt8ProSnapshotTest', 'Gt8MasterExtrasTest', 'MasterPanelLayoutTest', 'MasterPreviewTablesTest', 'Gt8MasterR7Test', 'Gt8MasterCaptureTest', 'Gt8MasterR9Test', 'Gt8MasterR10Test', 'Gt8MasterR11Test', 'Gt8MasterR12Test', 'Gt8DngPreviewTest', 'Gt8MasterR14Test', 'Gt8RawMaxTest', 'Gt8Raw50Test', 'Gt8MasterLiveTest', 'Gt8JpgMaxHdrTest') {
     javac --release 17 -Xlint:all -Werror -encoding UTF-8 -d $out -cp $bridgeCp (Join-Path $PSScriptRoot "$test.java")
     if ($LASTEXITCODE -ne 0) { throw "$test compile failed" }

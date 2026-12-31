@@ -175,6 +175,27 @@ static_assert(gr_tele::detail(400, 100, 510, 400, 400) > 400);
 static_assert(gr_tele::detail(240, 100, 510, 240, 240) < 240);
 static_assert(gr_tele::detail(0, 900, 900, 900, 900) == 0);
 static_assert(gr_tele::detail(1023, 0, 0, 0, 0) == 1023);
+// The two scales use the same full frame. No boost on flat, impulsive or
+// saturated samples. Preserve a linear ramp, and keep hard steps halo-free.
+static_assert(gr_tele::mfnrDetail(400, 1600, 396, 405, 398, 402) == 400);
+static_assert(gr_tele::mfnrDetail(688, 1600, 400, 400, 400, 400) == 688);
+static_assert(gr_tele::mfnrDetail(400, 1600, 270, 530, 320, 480) == 400);
+static_assert(gr_tele::mfnrDetail(888, 3552, 80, 888, 888, 888) == 888);
+static_assert(gr_tele::mfnrDetail(80, 320, 80, 888, 80, 80) == 80);
+static_assert(gr_tele::mfnrDetail(460, 1720, 200, 530, 460, 460) > 460);
+static_assert(gr_tele::mfnrDetail(280, 1240, 200, 530, 280, 280) < 280);
+static_assert(gr_tele::mfnrDetail(1023, 3000, 130, 979, 922, 750) == 1023);
+static_assert(gr_tele::mfnrDetail(0, 1000, 130, 979, 922, 750) == 0);
+constexpr bool boundedGrDetail() {
+    for (int y = 0; y < 1024; ++y) {
+        int hi = gr_tele::mfnrDetail(y, 0, 1023, 0, 0, 0);
+        int lo = gr_tele::mfnrDetail(y, 4092, 0, 1023, 1023, 1023);
+        if (hi > 1023 || hi < 0 || lo > 1023 || lo < 0 ||
+            hi > y + 94 || hi < y - 94 || lo > y + 94 || lo < y - 94) return false;
+    }
+    return true;
+}
+static_assert(boundedGrDetail());
 static_assert(gr_tele::balance(920, 480, 544, true) == 224);
 static_assert(gr_tele::balance(500, 496, 528, true) == 128);
 static_assert(gr_tele::balance(500, 496, 528, false) == 0);

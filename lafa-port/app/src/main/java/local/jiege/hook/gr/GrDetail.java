@@ -7,7 +7,7 @@ import java.util.Arrays;
 import java.util.List;
 import local.jiege.hook.master.MasterM1Hook;
 
-/** RMX5200 7.006.424. Change only the denoiser in the six equal-exposure GR tele plan. */
+/** RMX5200 7.006.424. Denoising and same-shot texture for six equal-exposure GR tele frames. */
 public final class GrDetail {
     private static final String ROOT = "com.oplus.ocs.camera.consumer.apsAdapter.";
     private static final String MFNR = "ALGO_OFFLINE_MFNR";
@@ -16,6 +16,20 @@ public final class GrDetail {
     private static final int FRAMES = 6;
 
     private GrDetail() {}
+
+    private static native void nativeObserve(long identity, long timestamp, java.nio.ByteBuffer plane, int stride);
+    private static native void expire(long identity);
+
+    /** Synchronous read. No reference to the Image or its direct buffer escapes. */
+    public static void observe(long identity, long timestamp, java.nio.ByteBuffer plane, int stride) {
+        if (identity == timestamp) {
+            android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+            if (!handler.postDelayed(() -> {
+                try { expire(identity); } catch (LinkageError ignored) {}
+            }, 3500L)) return;
+        }
+        nativeObserve(identity, timestamp, plane, stride);
+    }
 
     public static boolean eligible(String mode, String plan, int physical, int feature,
                                    int bracket, int count, int motion, int[] ev) {
