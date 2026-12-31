@@ -296,6 +296,7 @@ public final class MasterM1Hook {
         formatsHooked = optional("Master format safety", () -> Gt8MasterCapture.install(classLoader, TRACKER));
         liveHooked = formatsHooked && optional("Master live photo", () -> Gt8MasterLive.install(classLoader));
         presetsHooked = optional("Master preset memory", () -> Gt8PresetBridge.install(classLoader));
+        optional("Master recipe import", () -> MasterRecipeImport.install(classLoader));
         repairHooked = optional("Master preset list", () -> Gt8MasterExtras.installPresetRepair(classLoader));
         portraHooked = optional("Master Portra", () -> Gt8MasterExtras.install(classLoader));
         previewHooked = optional("Master preview calibration", () -> MasterPreview.install(classLoader));

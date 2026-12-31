@@ -40,6 +40,7 @@ import local.jiege.hook.livephoto.LiveVideoShaderProbe;
 import local.jiege.hook.livephoto.LiveVideoTriggerProbe;
 import local.jiege.hook.livephoto.NormalLivePreviewProbe;
 import local.jiege.hook.modestate.ModeStateSplit;
+import local.jiege.hook.master.MasterFlashImport;
 import local.jiege.hook.natural.NaturalMode;
 import local.jiege.hook.gallery.GalleryFilterPort;
 import local.jiege.hook.gallery.GalleryPalettePort;
@@ -140,6 +141,11 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam param) {
         ClassLoader classLoader = param.classLoader;
+        if (MasterFlashImport.supports(param.packageName)) {
+            if (isLafa() || MasterFlashImport.vendorLafa(classLoader))
+                MasterFlashImport.install(classLoader, param.packageName);
+            return;
+        }
         if (SYSTEM.equals(param.packageName)) {
             BatchWatermark.installSystem(classLoader);
         } else if (GALLERY.equals(param.packageName)) {

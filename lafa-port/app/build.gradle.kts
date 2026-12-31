@@ -15,7 +15,7 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = 1402
-        versionName = "1.4.2-GT8-M1-R33"
+        versionName = "1.4.2-GT8-M1-R34"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static") }
@@ -71,6 +71,7 @@ android {
 }
 
 dependencies {
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     compileOnly(files("libs/api-82.jar"))
     implementation("org.luckypray:dexkit:2.3.0")
     implementation("androidx.activity:activity-compose:1.13.0")

@@ -150,7 +150,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     }
 
     UiGroup(
-        title = "大师模式（R33 实验）",
+        title = "大师模式（R34 实验）",
         footer = "沿用原厂「专业」入口，可与 POP、XPAN 和哈苏超清同时开启。切换时会停止相机，请先等照片保存完成。",
     ) {
         CouiSwitchRow(
@@ -177,7 +177,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 key = ModuleSettings.GT8_MASTER_M1_STYLE_PANEL,
                 enabled = !busy,
                 title = "大师风格面板与自定义预设",
-                summary = "点右下角叠片按钮，左右滑动切换风格。不同风格的微调值默认都可以是 0，手调后按风格记忆。Pro 挡的「⋮」菜单可记忆专业参数或另存预设。",
+                summary = "点右下角叠片按钮，左右滑动切换风格。不同风格的微调值默认都可以是 0，手调后按风格记忆。Pro 挡的「⋮」菜单可记忆专业参数或另存预设。识图导入支持文字攻略。使用一键闪记导入时，请在 LSPosed 中勾选小布记忆和小布助手，并重开这两个应用。",
                 onChange = {
                     lastReceipt = null
                     m1StatusText = "风格面板设置已更新，请重开相机后刷新回执"
@@ -289,7 +289,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 onClick = if (busy) null else ({
                     val ok = runCatching {
                         val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
-                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R33", "GT8 M1 R33\n$receipt"))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R34", "GT8 M1 R34\n$receipt"))
                     }.isSuccess
                     if (!ok) Toast.makeText(context, "未能复制回执", Toast.LENGTH_SHORT).show()
                 }),
