@@ -186,7 +186,7 @@ final class Gt8JpgMax {
         return ready && optedIn() && MasterM1Hook.active();
     }
 
-    private static boolean maxPath() {
+    static boolean maxPath() {
         return active() && masterMaxConfigured;
     }
 
@@ -232,6 +232,7 @@ final class Gt8JpgMax {
         if (max) {
             if (!was) CONFIGURED.incrementAndGet();
         } else {
+            Master200.reset();
             hdrOwner.clear();
             gainMapRequested = false;
             hqrawSessionActive = false;
@@ -426,7 +427,10 @@ final class Gt8JpgMax {
             @Override protected void beforeHookedMethod(MethodHookParam p) {
                 if (CONFIG.get() != null) p.setObjectExtra(OUTER, CONFIG.get());
                 CONFIG.remove();
-                if (p.thisObject.getClass() == master) CONFIG.set(new Request(p.thisObject));
+                if (p.thisObject.getClass() == master) {
+                    Master200.bind(p.thisObject);
+                    CONFIG.set(new Request(p.thisObject));
+                }
             }
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 Request request = CONFIG.get();
@@ -556,6 +560,7 @@ final class Gt8JpgMax {
         // Enhancements. A miss only reduces telemetry or tone handling and never opens JPG MAX itself.
         Log.optionalGuard(TAG, "APS decision", () -> installDecision(loader));
         Log.optionalGuard(TAG, "full size crop", () -> installCrop(loader, professional));
+        Log.optionalGuard(TAG, "telephoto output", () -> Master200.install(loader));
         Log.optionalGuard(TAG, "gain map", () -> installGainMap(loader, professional));
     }
 

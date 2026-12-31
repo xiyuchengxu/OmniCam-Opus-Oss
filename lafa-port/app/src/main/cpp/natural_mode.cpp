@@ -564,6 +564,12 @@ static std::atomic<bool> gMasterGainMapRequested{false};
 constexpr int32_t kApsGrCaptureMode = 37;
 
 static std::atomic<bool> gGrGammaReady{false};
+static std::atomic<bool> gGrHighReady{false};
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_local_jiege_hook_gr_GrHigh_nativeReady(JNIEnv *, jclass) {
+    return gGrHighReady.load() ? JNI_TRUE : JNI_FALSE;
+}
 // libBasicTonePhoto is first loaded between the shutter and the LMT pass.
 // Require the APS stage binding now and fall back after any known backend failure.
 static std::atomic<bool> gGrToneRejected{false};
@@ -1322,11 +1328,14 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
 using HybridRawGetInitTypeV3Fn = int (*)(void *);
 HybridRawGetInitTypeV3Fn originalHybridRawGetInitTypeV3 = nullptr;
 
+// GR's normal backend expects binned Bayer. Ask the vendor for the photo
+// remosaic backend during selection only. Keep GR tone and the GR output job.
 int hookedHybridRawGetInitTypeV3(void *algoData) {
     if (algoData) {
         int32_t *capPtr = reinterpret_cast<int32_t *>(static_cast<char *>(algoData) + 0x18);
         const int32_t saved = *capPtr;
-        if (saved == 34 && access(kXpanRawCaseMarker, F_OK) == 0) {
+        if ((saved == 34 && access(kXpanRawCaseMarker, F_OK) == 0) ||
+            (saved == kApsGrCaptureMode && (grTeleFlags(algoData) & kGrHigh))) {
             *capPtr = 0;
             int ret = originalHybridRawGetInitTypeV3 ? originalHybridRawGetInitTypeV3(algoData) : 1;
             *capPtr = saved;
@@ -1343,7 +1352,8 @@ int hookedHybridRawGetCaptureModeV3(void *algoData) {
     if (algoData) {
         int32_t *capPtr = reinterpret_cast<int32_t *>(static_cast<char *>(algoData) + 0x18);
         const int32_t saved = *capPtr;
-        if (saved == 34 && access(kXpanRawCaseMarker, F_OK) == 0) {
+        if ((saved == 34 && access(kXpanRawCaseMarker, F_OK) == 0) ||
+            (saved == kApsGrCaptureMode && (grTeleFlags(algoData) & kGrHigh))) {
             *capPtr = 0;
             int ret = originalHybridRawGetCaptureModeV3 ? originalHybridRawGetCaptureModeV3(algoData) : 1;
             *capPtr = saved;
@@ -1723,8 +1733,9 @@ static bool processGrTele(const void *output, bool prepare) {
     if (!memory.read(addr + 0x1c, geo) || geo.format != 9
             || !memory.read(addr + 0x38, y) || !memory.read(addr + 0x58, uv)
             || !memory.read(addr + 0x48, strideUV) || !y || !uv || ((y | uv) & 1)
-            || geo.width < 960 || geo.height < 960 || geo.width > 4096 || geo.height > 4096
-            || geo.stride != geo.width * 2 || strideUV != geo.stride) return false;
+            || geo.width < 960 || geo.height < 960 || !gr_tele::geometry(geo.width, geo.height)
+            || !gr_tele::strideBytes(geo.width, geo.height, geo.stride)
+            || strideUV != geo.stride) return false;
     const size_t bytes = static_cast<size_t>(geo.stride)*geo.height;
     if (!memory.mapped(y, bytes, true) || !memory.mapped(uv, bytes/2, true)
             || (uv < y + bytes && y < uv + bytes/2)) return false;
@@ -2590,6 +2601,7 @@ void onLibraryLoadedForNatural(HookFunction hook, const char *name, void *handle
                        reinterpret_cast<void *>(hookedHybridRawGetCaptureModeV3),
                        reinterpret_cast<void **>(&originalHybridRawGetCaptureModeV3), kTag);
         }
+        gGrHighReady.store(originalHybridRawGetCaptureModeV3 && originalHybridRawGetInitTypeV3);
         if (!originalGetOcamSegmentNode) {
             hookExport(hook, handle,
                        "_ZN7android23OcamOplusSegmentManager18getOcamSegmentNodeEPKNS_15AlgoProcessDataE",

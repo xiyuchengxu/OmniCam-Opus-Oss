@@ -163,7 +163,7 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
     // The full-size LMT can be called twice. Mark each job and size separately.
     bool prepare = false;
     if ((stage == 0 || stage == 1) && steps.size() == 1 && steps.front() == "lmt" &&
-            (grTeleFlags(data) & 8) != 0 && setParam) {
+            (grTeleFlags(data) & (kGrMfnr | kGrHigh)) != 0 && setParam) {
         const char *key = stage == 0 ? "omnicam_gr_full_lmt" : "omnicam_gr_small_lmt";
         if (void *params = requestParams(data)) {
             try {
@@ -186,7 +186,7 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
         // must not affect the LMT, exposure, or other GR processing.
         bool sixFrames = false;
         auto *params = requestParams(data);
-        if ((tele & 8) && params) {
+        if ((tele & kGrMfnr) && params) {
             try { sixFrames = getParam(params, "capture_mfnr_num") == "6"; }
             catch (...) { sixFrames = false; }
         }
@@ -419,7 +419,8 @@ int grTeleFlags(void *data) {
         const auto hdr = getParam(params, "ultra_hdr_enable");
         if (raw != "none" || id != "4") return 0;
         return 1 | (hdr == "1" ? 2 : 0) | (name == "ALGO_HYBRIDRAW_NIGHT" ? 4 : 0) |
-               (name == "ALGO_OFFLINE_MFNR" ? 8 : 0);
+               (name == "ALGO_OFFLINE_MFNR" ? kGrMfnr : 0) |
+               (name == "ALGO_HR_REAR_50M" ? kGrHigh : 0);
     } catch (...) {
         return 0;
     }

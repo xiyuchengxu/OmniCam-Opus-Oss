@@ -152,6 +152,10 @@ static_assert(palettePreviewOk(true, true) && palettePreviewOk(true, false));
 static_assert(palettePreviewOk(false, true) && palettePreviewOk(false, false));
 static_assert(previewScale(true, 0) == previewScale(true, 2) && previewScale(true, 1) == 0.68f);
 static_assert(previewScale(false, 0) < previewScale(false, 1) && previewScale(false, 1) < previewScale(false, 2));
+static_assert(!gr_tele::geometry(0,4096) && !gr_tele::geometry(-1,3072));
+static_assert(gr_tele::strideBytes(5888,4416,11776) && gr_tele::strideBytes(4416,5888,8960));
+static_assert(gr_tele::strideBytes(6144,8192,12288) && !gr_tele::strideBytes(8192,6144,8192));
+static_assert(!gr_tele::geometry(8192,8192) && !gr_tele::strideBytes(4416,5888,9024));
 static_assert(gr_tele::frame(37, 4, 3) && !gr_tele::frame(37, 2, 0));
 constexpr bool mfnrRange() {
     int last = 0;

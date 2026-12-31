@@ -80,8 +80,19 @@ constexpr int amberBias(int y, int cb, int cr) {
     return depth * hue * light * 7 / 184320; // up to 28 of 1024
 }
 
+constexpr bool geometry(int width, int height) {
+    const int w = std::max(width, height);
+    const int h = std::min(width, height);
+    return h > 0 && (w <= 4096 || (w == 5888 && h == 4416) || (w == 8192 && h == 6144));
+}
+
+// 90-degree rotations of the 26 MP buffer use 64 padded samples per row.
+constexpr bool strideBytes(int w, int h, int stride) {
+    return geometry(w, h) && (stride == w * 2 || (w == 4416 && h == 5888 && stride == 8960));
+}
+
 inline bool valid(const uint16_t *y, const uint16_t *uv, int width, int height, int pitch, int uvPitch) {
-    if (!y || !uv || width < 16 || height < 16 || width > 4096 || height > 4096 ||
+    if (!y || !uv || width < 16 || height < 16 || !geometry(width, height) ||
         ((width | height) & 1) || pitch < width || uvPitch < width ||
         pitch > 8192 || uvPitch > 8192) return false;
     // Reject high-aligned P010 and unexpected buffers before changing any pixel.

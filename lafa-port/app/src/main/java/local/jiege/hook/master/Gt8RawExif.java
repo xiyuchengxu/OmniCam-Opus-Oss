@@ -74,13 +74,19 @@ final class Gt8RawExif {
         return String.format(Locale.US, "realme GT 8 Pro %s camera %dmm f/%.1f", kind, mm, aperture);
     }
 
+    // Match the Exif UserComment of stock RMX5200 Master Super RAW. Bit 35 identifies
+    // Master. Do not copy JPG's bit 21 (ProXDR) or replace an existing user comment.
+    static byte[] masterComment() {
+        return "ASCII\0\0\0oplus_34360787232\0".getBytes(StandardCharsets.US_ASCII);
+    }
+
     // The GT8 gallery's DNG reader walks forward. All referenced values must
     // follow their directory, even if the source had them earlier in IFD0.
     byte[] directory(byte[] dng, TreeMap<Integer, byte[]> root, int offset, int width, int height) {
         if (root.containsKey(34665)) return new byte[0];
         TreeMap<Integer, byte[]> entries = new TreeMap<>();
         TreeMap<Integer, byte[]> payload = new TreeMap<>();
-        for (int tag : new int[]{33434,33437,34855,36864,36867,36868,37380,37381,37386,
+        for (int tag : new int[]{33434,33437,34855,36864,36867,36868,37380,37381,37386,37510,
                                  40962,40963,41988,41989,42034,42036}) {
             byte[] original = root.remove(tag);
             if (original == null) continue;
@@ -92,6 +98,11 @@ final class Gt8RawExif {
                 payload.put(tag, java.util.Arrays.copyOfRange(dng, start, start + bytes));
             }
             entries.put(tag, original);
+        }
+        if (!entries.containsKey(37510)) {
+            byte[] comment = masterComment();
+            entries.put(37510, field(37510, 7, comment.length, 0));
+            payload.put(37510, comment);
         }
         entries.putIfAbsent(36864, field(36864, 7, 4, 0x32333230)); // Exif 0232
         entries.putIfAbsent(40962, field(40962, 4, 1, width));

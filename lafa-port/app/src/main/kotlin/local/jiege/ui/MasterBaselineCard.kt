@@ -150,7 +150,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
     }
 
     UiGroup(
-        title = "大师模式（R26 实验）",
+        title = "大师模式（R27 实验）",
         footer = "沿用原厂「专业」入口，可与 POP、XPAN 和哈苏超清同时开启。切换时会停止相机，请先等照片保存完成。",
     ) {
         CouiSwitchRow(
@@ -199,7 +199,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 key = ModuleSettings.GT8_MASTER_JPG_MAX,
                 enabled = !busy,
                 title = "大师 JPG MAX（实验）",
-                summary = "重开相机后点大师顶部的 JPG 选择 JPG MAX。默认使用 SDR。亮光下主摄与长焦可用高像素，暗光会自动降低分辨率。关闭前请先切回 JPG。",
+                summary = "重开相机后在大师顶部选择 JPG MAX。长焦 2.7×（4:3）可在左上角切换 5000 万和 2 亿计算输出。两亿档用 5000 万多帧处理，保存较慢。其他镜头由相机自动选择。关闭前请切回 JPG。",
                 onChange = {
                     jpgMax = it
                     lastReceipt = null
@@ -289,7 +289,7 @@ internal fun MasterBaselineCard(store: SettingsStore) {
                 onClick = if (busy) null else ({
                     val ok = runCatching {
                         val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
-                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R26", "GT8 M1 R26\n$receipt"))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("OmniCam GT8 R27", "GT8 M1 R27\n$receipt"))
                     }.isSuccess
                     if (!ok) Toast.makeText(context, "未能复制回执", Toast.LENGTH_SHORT).show()
                 }),

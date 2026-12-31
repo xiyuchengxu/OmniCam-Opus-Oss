@@ -201,6 +201,8 @@ final class Gt8Raw50Dng {
         exif.ascii(36868, date);
         if (lens.biasDenominator > 0) exif.fraction(37380, 10, lens.biasNumerator, lens.biasDenominator);
         exif.numbers(37386, 5, new float[]{lens.focal});
+        byte[] comment = Gt8RawExif.masterComment();
+        exif.field(37510, 7, comment.length, comment);
         exif.values(40962, 4, WIDTH);
         exif.values(40963, 4, HEIGHT);
         exif.values(41989, 3, Gt8RawExif.nativeMm(lens.focal));

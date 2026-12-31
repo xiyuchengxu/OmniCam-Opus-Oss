@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import local.jiege.hook.gr.GrZoom;
 import local.jiege.hook.gr.GrDetail;
+import local.jiege.hook.gr.GrHigh;
 import local.jiege.hook.preview.QuickReview;
 
 public final class Gt8JpgMaxHdrTest {
@@ -31,6 +32,15 @@ public final class Gt8JpgMaxHdrTest {
     }
 
     private static void grDenoise() {
+        String[] high = {"aps_algo_hybridraw", "aps_algo_basic_tone", "aps_algo_filter"};
+        check(GrHigh.eligible(61, 0, 4, 3, 37, new int[4], high));
+        check(GrHigh.eligible(78, 12, 4, 7, 37, new int[20], high));
+        check(!GrHigh.eligible(78, 0, 4, 7, 37, new int[4], high));
+        check(!GrHigh.eligible(61, 0, 6, 3, 37, new int[6], high));
+        check(!GrHigh.eligible(61, 0, 4, 3, 32, new int[4], high));
+        check(!GrHigh.eligible(61, 0, 4, 3, 37, new int[]{0,0,1,0}, high));
+        check(!GrHigh.eligible(61, 0, 4, 3, 37, new int[3], high));
+        check(!GrHigh.eligible(61, 0, 4, 3, 37, new int[4], new String[]{"aps_algo_super_raw"}));
         String hybrid = "ALGO_HYBRIDRAW_MASTER_MODE";
         int[] ev = new int[20];
         check(GrDetail.eligible("grmode", hybrid, 3, 63, 0, 6, 0, ev));

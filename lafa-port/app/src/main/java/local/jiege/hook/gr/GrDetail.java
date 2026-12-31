@@ -64,6 +64,7 @@ public final class GrDetail {
     }
 
     public static void install(ClassLoader loader) throws ReflectiveOperationException {
+        local.jiege.hook.common.Log.optionalGuard("GT8GR", "full sensor", () -> GrHigh.install(loader));
         Class<?> client = loader.loadClass(ROOT + "APSClient");
         Class<?> result = loader.loadClass(ROOT + "adapter.ApsAdapterDecision$DecisionResult");
         Field mode = checked(result, "mCaptureMode", String.class);
@@ -83,6 +84,10 @@ public final class GrDetail {
                 Object job = p.args[1];
                 if (p.hasThrowable() || job == null || !GrZoom.isTeleJpeg()
                         || !"grmode".equals(mode.get(job)) || !MasterM1Hook.compatibleCamera()) return;
+                if (physical.getInt(job) == 3 && motion.getInt(job) == 0
+                        && "ALGO_HYBRIDRAW_MASTER_MODE".equals(plan.get(job))
+                        && GrHigh.select(job, feature.getInt(job), bracket.getInt(job), count.getInt(job), (int[]) ev.get(job),
+                        (String[]) flags.get(job))) return;
                 if (!eligible((String) mode.get(job), (String) plan.get(job), physical.getInt(job),
                         feature.getInt(job), bracket.getInt(job), count.getInt(job), motion.getInt(job),
                         (int[]) ev.get(job)) || !GrZoom.detailReady()) return;

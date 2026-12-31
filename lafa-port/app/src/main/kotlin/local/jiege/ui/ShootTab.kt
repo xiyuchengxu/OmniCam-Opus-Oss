@@ -51,6 +51,26 @@ private fun LazyListScope.shootItems(
         PhotoSection(store)
     }
     if (LafaSupport.isLafa) {
+        item(key = "gt8_gr_quality") {
+            val key = ModuleSettings.GT8_GR_TELE_QUALITY
+            var level by remember(store) { mutableStateOf(store.getInt(key).coerceIn(0, 2)) }
+            UiGroup(title = "理光 GR") {
+                CouiMenuRow(
+                    title = "长焦 JPG 画质",
+                    items = listOf("标准 · 1250 万", "高清 · 2600 万", "超清 · 5000 万"),
+                    selectedIndex = level,
+                    summary = when (level) {
+                        0 -> "优先六帧降噪，适合弱光或抓拍"
+                        1 -> "5000 万采集，缩至 2600 万保存，适合日常拍摄"
+                        else -> "全尺寸保存，建议光线充足时使用"
+                    } + "。切回主摄再进入长焦生效。",
+                    onSelect = {
+                        level = it
+                        store.setInt(key, it)
+                    },
+                )
+            }
+        }
         item(key = "gt8_master_v1") { MasterBaselineCard(store) }
     }
     item(key = "highpixel") {

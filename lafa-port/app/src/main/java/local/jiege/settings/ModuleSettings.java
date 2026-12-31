@@ -268,6 +268,7 @@ public final class ModuleSettings {
     public static final String GT8_MASTER_LIVE = "gt8_master_live";
     /** Separate opt-in. Never reuse the old JPG MAX permission as RAW consent. */
     public static final String GT8_MASTER_RAW_COMPAT = "gt8_master_raw_compat";
+    public static final String GT8_GR_TELE_QUALITY = "gt8_gr_tele_quality";
     public static final String GT8_MASTER_RAW_50 = "gt8_master_raw_50";
     public static final String GT8_MASTER_RAW_50_PAIR = "gt8_master_raw_50_pair";
 
@@ -280,6 +281,7 @@ public final class ModuleSettings {
     }
 
     public static int defaultInt(String key) {
+        if (GT8_GR_TELE_QUALITY.equals(key)) return 1;
         if (HP_GATE_GAIN.equals(key)) return HP_GATE_GAIN_UNLIMITED;
         if (HP_GATE_LUX_MAIN.equals(key) || HP_GATE_LUX_TELE.equals(key)) return HP_GATE_LUX_UNLIMITED;
         if (HP_GATE_ISO_MAIN.equals(key) || HP_GATE_ISO_TELE.equals(key)) return HP_GATE_ISO_UNLIMITED;

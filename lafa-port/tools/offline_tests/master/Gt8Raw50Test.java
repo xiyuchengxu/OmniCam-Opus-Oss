@@ -80,6 +80,9 @@ public final class Gt8Raw50Test {
         check(value(in,sub,262)==32803 && value(in,sub,258)==16 && value(in,sub,259)==1, "CFA16");
         check(value(in,sub,279)==pixels.length && strip+pixels.length==encoded.length, "strip bounds");
         check(Arrays.equals(pixels,0,pixels.length,encoded,strip,encoded.length), "all samples");
+        byte[] mode = "ASCII\0\0\0oplus_34360787232\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        int comment = value(in, exif, 37510);
+        check(Arrays.equals(mode, 0, mode.length, encoded, comment, comment+mode.length), "RAW50 Master tag");
         check(value(in,exif,41989)==65 && value(in,exif,34855)==800, "capture EXIF");
         int gps = value(in,8,34853);
         check(value(in,gps,1) == 'S' && value(in,gps,3) == 'E', "hemisphere");

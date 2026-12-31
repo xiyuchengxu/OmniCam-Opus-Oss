@@ -88,6 +88,8 @@ void installPopFrontUhdr(HookFunction hook);
 // 7.006.424 capture params are bound by installPopFrontUhdr. Keep the
 // sensor and JPEG decision tied to the job on the calling APS thread.
 bool grParamsReady();
+constexpr int kGrMfnr = 8;
+constexpr int kGrHigh = 16;
 int grTeleFlags(void *data);
 bool grFullToneActive();
 bool grNeutralActive();

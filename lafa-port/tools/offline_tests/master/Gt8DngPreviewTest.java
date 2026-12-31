@@ -153,11 +153,15 @@ public final class Gt8DngPreviewTest {
             check(value(dng, 8, 34853) == 1564 && Arrays.equals(raw, 1564, 1582, dng, 1564, 1582)
                     && value(dng, 8, 50730) == 904 && le(dng).getInt(904) == -40, "GPS and baseline");
             int cursor = exif + 6 + le(dng).getShort(exif) * 12;
-            for (int t : new int[]{33434,33437,37380,37386,41988,42036}) {
+            for (int t : new int[]{33434,33437,37380,37386,37510,41988,42036}) {
                 int pos = value(dng, exif, t);
                 check(pos >= cursor && pos < 896, "forward-only EXIF values");
                 cursor = pos + 8;
             }
+            String mode = "ASCII\0\0\0oplus_34360787232\0";
+            check(le(dng).getShort(entry(dng, exif, 37510)+2) == 7 &&
+                    new String(dng, value(dng, exif, 37510), mode.length(), StandardCharsets.US_ASCII)
+                            .equals(mode), "Master RAW gallery comment");
             int bias = value(dng, exif, 37380), zoom = value(dng, exif, 41988);
             check(le(dng).getShort(entry(dng, exif, 37380) + 2) == 10
                     && le(dng).getInt(bias) == ev && le(dng).getInt(bias + 4) == 6, "signed EV");
