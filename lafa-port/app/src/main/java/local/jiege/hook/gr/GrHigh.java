@@ -18,17 +18,18 @@ public final class GrHigh {
     private static final String SDK = "com.oplus.ocs.camera.";
     private static final String HIGH = "gr_mode_hq_raw_case";
     private static final String CROP = "omnicam.gr.output";
+    private static final ThreadLocal<Object> building = new ThreadLocal<>();
     private static final ThreadLocal<Session> configuring = new ThreadLocal<>();
     private static volatile Session current;
     private static volatile boolean ready;
 
     private static final class Session {
         final WeakReference<Object> owner;
-        final Size output;
+        final int quality;
         volatile boolean full;
         Session(Object owner, int quality) {
             this.owner = new WeakReference<>(owner);
-            output = quality == 2 ? new Size(8192, 6144) : new Size(5888, 4416);
+            this.quality = quality;
         }
     }
 
@@ -68,7 +69,40 @@ public final class GrHigh {
         return s != null && s.owner.get() == owner && "rear_tele".equals(camera);
     }
 
+    // GRCapMode can survive a gallery round trip. Retire the old override
+    // before the SDK asks isFullSizeEnable() for the new stream list.
+    static void beginStream(Object owner) {
+        current = null;
+        configuring.remove();
+        building.set(owner);
+    }
+
+    static void endStream(boolean failed) {
+        building.remove();
+        if (failed) {
+            current = null;
+            configuring.remove();
+        }
+        // On success SessionConfiguration still needs the size probe.
+    }
+
+    static boolean highStream(Object owner, Object camera) {
+        return matches(current, owner, camera);
+    }
+
+    static boolean selectStream(Object owner, Object camera, Object stockCase, Object raw, int quality) {
+        if (owner != null && building.get() == owner) {
+            building.remove();
+            if ("rear_tele".equals(camera) && "gr_mode_case".equals(stockCase)
+                    && "none".equals(raw) && (quality == 1 || quality == 2)) {
+                current = new Session(owner, quality);
+            }
+        }
+        return highStream(owner, camera);
+    }
+
     static void install(ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> base = loader.loadClass(SDK + "producer.mode.BaseMode");
         Class<?> gr = loader.loadClass(SDK + "producer.mode.GRCapMode");
         Class<?> pro = loader.loadClass(SDK + "producer.mode.ProfessionalMode");
         Class<?> helper = loader.loadClass(SDK + "producer.info.CameraConfigHelper");
@@ -80,24 +114,36 @@ public final class GrHigh {
             if (field.getType() != int.class || java.lang.reflect.Modifier.isFinal(field.getModifiers()))
                 throw new NoSuchFieldException(name);
         }
+        // Both buildStreamSurface and buildTargetSurface can supply a zoom
+        // ratio. Only the former is a new configuration, regardless of zoom.
+        XposedBridge.hookMethod(base.getDeclaredMethod("buildStreamSurface",
+                loader.loadClass(SDK + "common.parameter.SdkCameraDeviceConfig"), String.class), new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                if (ready && gr.isInstance(p.thisObject)) beginStream(p.thisObject);
+            }
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                if (ready && gr.isInstance(p.thisObject)) endStream(p.hasThrowable() || p.getResult() == null);
+            }
+        });
         hook(gr, "getSurfaceUseCase", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 if (!ready || p.hasThrowable() || p.args.length != 3) return;
-                if (p.args[2] != null) {
-                    current = null;
-                    configuring.remove();
-                    if (!"rear_tele".equals(p.args[0]) || !"gr_mode_case".equals(p.getResult())
-                            || !"none".equals(XposedHelpers.getObjectField(p.thisObject, "mRawValue"))
-                            || !MasterM1Hook.compatibleCamera() || !GrZoom.detailReady() || !nativeReady()) return;
-                    int quality = Settings.getInt(ModuleSettings.GT8_GR_TELE_QUALITY);
-                    if (quality == 1 || quality == 2) current = new Session(p.thisObject, quality);
+                Object raw = null;
+                int quality = 0;
+                if (building.get() == p.thisObject && "rear_tele".equals(p.args[0])
+                        && "gr_mode_case".equals(p.getResult())) {
+                    raw = XposedHelpers.getObjectField(p.thisObject, "mRawValue");
+                    if ("none".equals(raw) && MasterM1Hook.compatibleCamera()
+                            && GrZoom.detailReady() && nativeReady()) {
+                        quality = Settings.getInt(ModuleSettings.GT8_GR_TELE_QUALITY);
+                    }
                 }
-                if (matches(current, p.thisObject, p.args[0])) p.setResult(HIGH);
+                if (selectStream(p.thisObject, p.args[0], p.getResult(), raw, quality)) p.setResult(HIGH);
             }
         });
         hook(pro, "isFullSizeEnable", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
-                if (!p.hasThrowable() && matches(current, p.thisObject, p.args[0])) p.setResult(true);
+                if (!p.hasThrowable() && highStream(p.thisObject, p.args[0])) p.setResult(true);
             }
         });
         hook(helper, "getUseCaseValues", new XC_MethodHook() {
@@ -152,8 +198,9 @@ public final class GrHigh {
                         && XposedHelpers.getIntField(tag, "mRequestNum") == 4
                         && "none".equals(XposedHelpers.getObjectField(tag,"mRawValue"))) {
                     XposedHelpers.setBooleanField(tag, "mbOutputSizeDownScaleEnable", false);
-                    XposedHelpers.setObjectField(tag, "mFullSizeCrop", s.output);
-                    XposedHelpers.setAdditionalInstanceField(tag, CROP, s.output);
+                    Size output = s.quality == 2 ? new Size(8192, 6144) : new Size(5888, 4416);
+                    XposedHelpers.setObjectField(tag, "mFullSizeCrop", output);
+                    XposedHelpers.setAdditionalInstanceField(tag, CROP, output);
                 }
             }
         });

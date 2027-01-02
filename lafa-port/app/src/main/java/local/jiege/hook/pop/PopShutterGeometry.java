@@ -33,13 +33,13 @@ import local.jiege.hook.common.Symbols;
  *
  * <p>On a real size change the rectangles move to the new centre, the lazily built gradients are
  * dropped so the next draw rebuilds them at the same centre, the ring paint's SweepGradient is
- * translated by the same delta, and the view is invalidated. A missing behaviour marker or any
- * missing/mismatched symbol disables only this fix (the rest of POP is untouched).
+ * translated by the same delta, and the view is invalidated. A missing/mismatched symbol
+ * disables only this fix (the rest of POP is untouched).
  */
 final class PopShutterGeometry {
     private static final String TAG = "PopPort";
     private static final String CLASS = "com.oplus.camera.control.MainShutterButton";
-    /** Behaviour switch, default off (M4.1b creates it); absence must never install a hook. */
+    /** Keep the opt-in behaviour on other camera ports. */
     private static final File MARKER =
         new File("/data/user/0/com.oplus.camera/files/jiege/pop_shutter_geometry");
     /** Every symbol this fix needs; one missing id disables the fix, not the camera. */
@@ -51,16 +51,16 @@ final class PopShutterGeometry {
 
     private PopShutterGeometry() {}
 
-    static void install(ClassLoader classLoader) {
+    static void install(ClassLoader classLoader, boolean gt8) {
         try {
-            installChecked(classLoader);
+            installChecked(classLoader, gt8);
         } catch (Throwable error) {
             Log.e(TAG, "shutter geometry unavailable", error);
         }
     }
 
-    private static void installChecked(ClassLoader classLoader) {
-        if (!MARKER.exists()) {
+    private static void installChecked(ClassLoader classLoader, boolean gt8) {
+        if (!gt8 && !MARKER.exists()) {
             off("marker absent");
             return;
         }
@@ -89,7 +89,8 @@ final class PopShutterGeometry {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     int width = (Integer) param.args[0], height = (Integer) param.args[1];
                     int oldWidth = (Integer) param.args[2], oldHeight = (Integer) param.args[3];
-                    if (oldWidth == 0 || oldHeight == 0 || (width == oldWidth && height == oldHeight)) return;
+                    if (width <= 0 || height <= 0 || oldWidth <= 0 || oldHeight <= 0
+                            || (width == oldWidth && height == oldHeight)) return;
                     try {
                         recentre(param.thisObject, rects, linears, sweeps, ringPaint,
                             oldWidth / 2f, oldHeight / 2f,
@@ -100,6 +101,7 @@ final class PopShutterGeometry {
                 }
             });
         installTransition(geometry.getDeclaringClass(), rects);
+        Log.i(TAG, "shutter geometry installed");
     }
 
     // Resolve 424's nested controller from the shutter, without obfuscated names.

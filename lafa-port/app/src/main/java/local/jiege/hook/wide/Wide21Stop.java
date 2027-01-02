@@ -283,7 +283,7 @@ public final class Wide21Stop {
     }
 
     /** 主摄满画幅那一半（0.9x 档、21mm 标签与 EXIF）。 */
-    static boolean wideOn() {
+    public static boolean wideOn() {
         refresh();
         return markered || wideSwitch;
     }
@@ -294,7 +294,7 @@ public final class Wide21Stop {
     }
 
     /** 长焦满画幅那一半（2.7x 档、65mm 标签与 EXIF）。 */
-    static boolean teleOn() {
+    public static boolean teleOn() {
         refresh();
         return markered || teleSwitch;
     }

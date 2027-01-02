@@ -212,6 +212,10 @@ public final class ModuleEntry implements IXposedHookLoadPackage, IXposedHookZyg
                 // shortcut itself becomes the 21 mm stop. Needs the HAL handoff at 0.875 too.
                 Wide21Stop.installCamera(classLoader);
                 if (CAMERA.equals(param.processName)) {
+                    Log.guard("GT8VideoLog", "professional video LUT",
+                            () -> local.jiege.hook.video.ProVideoLog.install(classLoader));
+                    Log.guard("GT8VideoWide", "professional video main zoom",
+                            () -> local.jiege.hook.video.ProVideoWide.install(classLoader));
                     Log.guard("GT8Zoom", "GR zoom", () -> local.jiege.hook.gr.GrZoom.install(classLoader));
                     Log.guard("GT8Zoom", "GR detail", () -> local.jiege.hook.gr.GrDetail.install(classLoader));
                     Log.guard("GT8Review", "HDR thumbnail", () -> local.jiege.hook.preview.QuickReview.install(classLoader));

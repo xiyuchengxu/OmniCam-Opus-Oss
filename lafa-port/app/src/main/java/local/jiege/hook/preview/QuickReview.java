@@ -35,12 +35,20 @@ public final class QuickReview {
                 (master && ("master".equals(mode) || "professional".equals(mode)));
     }
 
+    public static boolean grUltra(String mode, String format, boolean ultraJpeg) {
+        return ultraJpeg && "gr".equals(mode) && (format == null || jpeg(format));
+    }
+
     private static final class Shot {
         final long start = SystemClock.uptimeMillis();
         final boolean highPixel;
+        final boolean framedPreview;
         volatile Uri saved;
 
-        Shot(boolean highPixel) { this.highPixel = highPixel; }
+        Shot(boolean highPixel, boolean ultra) {
+            this.highPixel = highPixel;
+            framedPreview = highPixel || ultra;
+        }
     }
 
     public static boolean fresh(long now, long start) {
@@ -83,18 +91,18 @@ public final class QuickReview {
         fromPreview = field(item, "k", boolean.class);
     }
 
-    private synchronized void start(long key, boolean highPixel) {
+    private synchronized void start(long key, boolean highPixel, boolean ultra) {
         if (key <= 0 || jobs.containsKey(key)) return;
         if (jobs.size() >= 8) jobs.remove(jobs.keySet().iterator().next());
-        jobs.put(key, new Shot(highPixel));
+        jobs.put(key, new Shot(highPixel, ultra));
         if (highPixel) MasterProcessing.start(key);
     }
 
     private synchronized Shot find(long key) {
         Shot s = jobs.get(key);
-        // 200 MP can finish after 8 seconds, and its clipped quick JPEG can
-        // outlive the save. Keep just the key/URI in the bounded eight-shot map.
-        return s != null && (s.highPixel || fresh(SystemClock.uptimeMillis(), s.start)) ? s : null;
+        // A clipped quick JPEG can outlive the save on both 200 MP and GR ultra-wide.
+        // Keep just the key/URI in the bounded eight-shot map.
+        return s != null && (s.framedPreview || fresh(SystemClock.uptimeMillis(), s.start)) ? s : null;
     }
 
     // Decode only the still that was tapped. ImageDecoder applies the EXIF orientation.
@@ -160,6 +168,9 @@ public final class QuickReview {
         @Override public void run() {
             if (request != this) return;
             if (valid() == null) { request = null; return; }
+            // GR ultra-wide publishes a much brighter quick JPEG. Give its matching
+            // final URI the same bounded wait as tele. A 200 MP save can take
+            // substantially longer, so keep the immediate framed preview there.
             if (shot.highPixel && shot.saved == null) { open(null); return; }
             if (!within(SystemClock.uptimeMillis(), tapped)) { open(null); return; }
             if (shot.saved == null) {
@@ -183,7 +194,7 @@ public final class QuickReview {
             Object current = valid();
             request = null;
             if (current == null) return;
-            if (!shot.highPixel) {
+            if (!shot.framedPreview) {
                 synchronized (QuickReview.this) { jobs.remove(key); }
             } else if (b == null && (shot.saved == null || selected.equals(shot.saved))) {
                 b = previewCopy(current);
@@ -232,12 +243,15 @@ public final class QuickReview {
                 if (source == null || !MasterM1Hook.compatibleCamera()) return;
                 String name = (String) mode.get(source);
                 boolean master = ("master".equals(name) || "professional".equals(name)) && MasterM1Hook.active();
-                if (eligible(name, (String) format.get(source), GrZoom.isTeleJpeg(), master)) {
+                String type = (String) format.get(source);
+                // Bind the lens at capture. The user may have switched focal lengths by review time.
+                boolean ultra = grUltra(name, type, GrZoom.isUltraJpeg());
+                if (ultra || eligible(name, type, GrZoom.isTeleJpeg(), master)) {
                     // The first callback has the requested size. The quick JPEG that
                     // follows has its own, much smaller dimensions and the same key.
                     Size output = (Size) size.get(source);
                     review.start(date.getLong(source), output != null &&
-                            master200(master, output.getWidth(), output.getHeight()));
+                            master200(master, output.getWidth(), output.getHeight()), ultra);
                 }
             }
         });
@@ -276,7 +290,7 @@ public final class QuickReview {
                 Shot job = review.find(key);
                 if (job == null || !(review.uri.get(selected) instanceof Uri uri)
                         || !"media".equals(uri.getAuthority())) return;
-                if (job.highPixel && job.saved != null && !job.saved.equals(uri)) return;
+                if (job.framedPreview && job.saved != null && !job.saved.equals(uri)) return;
                 if (review.request == null || review.request.key != key || !uri.equals(review.request.selected)) {
                     review.request = review.new Request(owner, v, job, key, uri);
                     review.main.post(review.request);

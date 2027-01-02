@@ -78,12 +78,26 @@ public final class Gt8JpgMaxHdrTest {
 
     public static void main(String[] args) {
         grDenoise();
+        check(GrZoom.immediateJpeg("rear_wide", true) && GrZoom.immediateJpeg("rear_tele", true));
+        for (String lens : new String[]{null, "rear_main", "rear_macro", "front", "rear_wide", "rear_tele"}) {
+            check(!GrZoom.immediateJpeg(lens, false));
+            if (!"rear_wide".equals(lens) && !"rear_tele".equals(lens)) check(!GrZoom.immediateJpeg(lens, true));
+        }
         check(QuickReview.master200(true, 16384, 12288));
         check(QuickReview.master200(true, 12288, 16384));
         check(!QuickReview.master200(false, 16384, 12288));
         check(!QuickReview.master200(true, 8192, 6144));
         check(!QuickReview.master200(true, 12288, 12288));
         check(!QuickReview.master200(true, 960, 1280));
+        check(QuickReview.grUltra("gr", "JPG", true));
+        check(QuickReview.grUltra("gr", "jpeg", true));
+        check(QuickReview.grUltra("gr", null, true));
+        check(!QuickReview.grUltra("gr", "jpeg", false));
+        check(!QuickReview.grUltra("gr", "raw", true));
+        check(!QuickReview.grUltra("gr", "heic_10bits", true));
+        check(!QuickReview.grUltra("common", "jpeg", true));
+        check(!QuickReview.grUltra("master", "jpeg", true));
+        check(!QuickReview.grUltra("xpan", "jpeg", true));
         check(QuickReview.eligible("gr", "JPG", true, false));
         check(!QuickReview.eligible("gr", "jpeg", false, true));
         check(!QuickReview.eligible("gr", "raw", true, true));

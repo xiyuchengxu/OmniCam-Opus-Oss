@@ -14,6 +14,10 @@ constexpr bool frame(int mode, int logical, int physical) {
     return mode == 37 && logical == 4 && physical == 3;
 }
 
+constexpr bool wideFrame(int mode, int logical, int physical) {
+    return mode == 37 && logical == 3 && physical == 2;
+}
+
 constexpr int detail(int y, int left, int right, int up, int down) {
     const int lo = std::min(std::min(left, right), std::min(up, down));
     const int hi = std::max(std::max(left, right), std::max(up, down));
@@ -114,7 +118,11 @@ inline bool valid(const uint16_t *y, const uint16_t *uv, int width, int height, 
 // Full-resolution remosaic comes in with a separate black/white range.
 constexpr int luma(int y, bool high = false) {
     const int mid = std::min(y, 1023-y);
-    if (high) return (124*y + 23*mid + 128) / 256;
+    if (high) {
+        // Retain the remosaic white point and lift only shadows and lower midtones.
+        const int toe = std::max(0, std::min({y, 216, 650-y}));
+        return (157*y + 18*mid - 54*std::max(0, y-400) + 46*toe + 128) / 256;
+    }
     return (157*y + 18*mid - 48*std::max(0, y-400) + 128) / 256;
 }
 constexpr int cbTone(int cb) {
@@ -154,6 +162,16 @@ constexpr float restoreRed(float r, float g, float b) {
              * ramp((.16f-span)/.09f) * ramp((low-.25f)/.22f);
 }
 
+// The GR look can push pale cool reflections to fully saturated cyan. Measure
+// strength before the look so a saturated blue object stays saturated.
+// cb and cr are signed fractions of the full 10-bit range.
+constexpr float paleCool(float y, float cb, float cr) {
+    if (cb <= 0.f || cr >= 0.f || y <= .31f) return 0.f;
+    const float peak = std::max(cb, -cr);
+    return ramp((y-.31f)/.29f) * ramp((.235f-peak)/.105f)
+         * ramp((std::min(cb,-cr)-.006f)/.03f);
+}
+
 // Sample the existing styled cube at adjusted input coordinates. Every
 // offset is non-negative, so ascending traversal reads only untouched nodes.
 template<int N> constexpr void prepareLook(float *cube, bool neutralPalette) {
@@ -174,8 +192,119 @@ template<int N> constexpr void prepareLook(float *cube, bool neutralPalette) {
         }
     }
     if (neutralPalette) {
-        for (int i = 0; i < 3*N*N*N; i+=3)
-            cube[i] = restoreRed(cube[i], cube[i+1], cube[i+2]);
+        for (int i = 0; i < N*N*N; ++i) {
+            auto *out = cube + 3*i;
+            out[0] = restoreRed(out[0], out[1], out[2]);
+            if (out[0] >= std::min(out[1], out[2])) continue;
+            const float r = float(i%N)/(N-1), g = float((i/N)%N)/(N-1), b = float(i/(N*N))/(N-1);
+            const float y = .299f*r + .587f*g + .114f*b;
+            const float cool = paleCool(y, (b-y)*.564f, (r-y)*.713f);
+            // Only compress chroma added by the LUT, not the source colour.
+            const float span = std::max(out[1],out[2])-out[0];
+            const float source = std::max(g,b)-r;
+            if (cool <= 0.f || span <= source) continue;
+            const float hue = ramp((std::min(out[1],out[2])-out[0])/.10f);
+            const float amount = cool * hue * (span-source)/span;
+            const float lum = .299f*out[0] + .587f*out[1] + .114f*out[2];
+            for (int k=0; k<3; ++k) out[k] += amount * (lum-out[k]);
+        }
+    }
+}
+
+// The film curve clips the red channel of low-chroma blues before
+// desaturation. Recover the hue and texture from the original cube node.
+// Fade to the stock look at greys, violets, cyan and saturated primaries.
+constexpr void bluePreview(float *out, float r, float g, float b, bool wide) {
+    const float span = b-r;
+    if (span <= .015f || g <= r || b <= g || out[2] <= out[0]) return;
+    const float hue = (g-r)/span;
+    const float weight = ramp((span-.015f)/.065f) * ramp(hue/.16f)
+                       * ramp((.85f-hue)/.24f) * ramp((.96f-span)/.32f)
+                       * ramp((out[2]-out[0])/.06f);
+    if (weight <= 0.f) return;
+    const float input = .299f*r + .587f*g + .114f*b;
+    const float y = .299f*out[0] + .587f*out[1] + .114f*out[2];
+    const float target = .32f*y + .68f*input*((wide ? .78f : .68f) + .21f*(1.f-input));
+    const float t = .04f + .51f*hue;
+    // Low-chroma blue needs the film toe correction, but its ceiling made
+    // a blue subject as grey as a white surface with a cool reflection.
+    // Recover chroma from the input, keeping the corrected hue and luma.
+    const float vivid = ramp((span-.24f)/.26f) * ramp((.69f-hue)/.24f)
+                      * ramp((input-.13f)/.27f);
+    const float offset = .587f*t+.114f;
+    const float range = std::min({std::max(out[2]-out[0], vivid*.91f*span),
+                                  .91f*span, .39f*target+.032f+.51f*vivid,
+                                  target/offset, (1.f-target)/(1.f-offset)});
+    const float red = target - offset*range;
+    out[0] += weight*(red-out[0]);
+    out[1] += weight*(red+t*range-out[1]);
+    out[2] += weight*(red+range-out[2]);
+}
+
+// The GR preview from both extra lenses has a steep black toe and bright
+// diffuse whites. Keep the endpoints and scale all three channels together
+// through the midtones. Use the source only to recover crushed shadows.
+constexpr void previewLevels(float *out, float input, bool wide) {
+    const float y = .299f*out[0] + .587f*out[1] + .114f*out[2];
+    const float lift = std::clamp(.56f*input-y, 0.f, .055f)
+                     * (1.f-ramp(y/.24f));
+    const float gain = 1.f - (wide ? .25f : .26f) * ramp((y-.20f)/.38f)
+                     * ramp((1.f-y)/.34f);
+    for (int k=0; k<3; ++k) out[k] = std::min(1.f, out[k]*gain + lift);
+}
+
+// On the extra sensors the film toe can leave only red in moderately
+// warm midtones. Use the hue before the toe, and preserve the film's
+// variation in brightness. Do not tint a monochrome or inverted look.
+constexpr void warmPreview(float *out, float r, float g, float b, bool wide) {
+    const float span = r-b;
+    if (span <= .025f || g >= r || out[0] <= std::max(out[1], out[2])) return;
+    const float hue = (g-b)/span;
+    const float input = .299f*r + .587f*g + .114f*b;
+    const float saturation = span/r;
+    // Leave saturated reds, yellows and highlights to the original look.
+    const float weight = ramp((span-.025f)/.09f) * ramp((hue+.12f)/.28f)
+                       * ramp((.65f-hue)/.20f) * ramp((.87f-saturation)/.18f)
+                       * ramp((.65f-input)/.18f) * ramp((out[0]-out[1])/.055f);
+    if (weight <= 0.f) return;
+    const float y = .299f*out[0] + .587f*out[1] + .114f*out[2];
+    const float target = wide ? .48f*y + .52f*.48f*input
+                              : y + std::clamp(.64f*input-y, 0.f, .075f);
+    const float t = .15f + .58f*hue;
+    const float offset = .299f + .587f*t;
+    const float range = std::min({out[0]-out[2], (wide ? .34f : .68f)*span,
+                                  .62f*target+.008f, target/offset, (1.f-target)/(1.f-offset)});
+    const float blue = target-offset*range;
+    out[0] += weight*(blue+range-out[0]);
+    out[1] += weight*(blue+t*range-out[1]);
+    out[2] += weight*(blue-out[2]);
+}
+
+// Desaturate around luma, with a second, hue-selective reduction for
+// yellows. Do not globally cool neutral greys on either sensor.
+constexpr void trimPreviewChroma(float *rgb, bool wide) {
+    const float r = rgb[0], g = rgb[1], b = rgb[2];
+    const float y = .299f*r + .587f*g + .114f*b;
+    const float yellow = ramp((std::min(r,g)-b)/.10f)
+                       * ramp((g-b-.45f*(r-g))/.10f);
+    // Protect neutral shadows from the film toe. Cyan remnants on the
+    // tele sensor are strongest in pale, low-chroma surfaces.
+    const float shadow = .14f * (1.f-ramp(y/.24f));
+    const float cool = wide ? 0.f : .44f * ramp((std::min(b,g)-r)/.05f)
+                     * (1.f-ramp((std::max(b,g)-r-.08f)/.18f));
+    const float amount = (wide ? .19f : .135f) + .12f*yellow + shadow + cool;
+    for (int k = 0; k < 3; ++k) rgb[k] += (y-rgb[k])*amount;
+}
+
+template<int N> constexpr void trimPreview(float *rgb, bool wide) {
+    for (int i = 0; i < N*N*N*3; i += 3) {
+        trimPreviewChroma(rgb+i, wide);
+        const int node = i/3;
+        const float sr = float(node%N)/(N-1), sg = float((node/N)%N)/(N-1);
+        const float sb = float(node/(N*N))/(N-1);
+        bluePreview(rgb+i, sr, sg, sb, wide);
+        previewLevels(rgb+i, .299f*sr+.587f*sg+.114f*sb, wide);
+        warmPreview(rgb+i, sr, sg, sb, wide);
     }
 }
 
@@ -197,8 +326,57 @@ constexpr void warmBlock(uint16_t *a, uint16_t *b, uint16_t *c, bool high) {
     c[0]=std::clamp(int(c[0]+(d.b*scale-dy)*577.3f+.5f),0,1023);
     c[1]=std::clamp(int(c[1]+(d.r*scale-dy)*729.7f+.5f),0,1023);
 }
+// Hybrid RAW on the ultra-wide and non-remosaic tele paths has its own
+// display curve. Compress contrast before the film LUT clips individual
+// channels. Never feed this path through the half-range remosaic mapping.
+constexpr int hybridY(int y, bool wide) {
+    // The 16 mm frame reaches the film curve with a much lower black
+    // point than tele. Roll off the shadow lift across the midtones.
+    if (wide) return (64*y + 73*std::min(y,340) + 214*std::min(y,145)
+                    + 545*std::min(y,40) + 128) / 256;
+    return (75*y + 64*std::min(y,350) + 139*std::min(y,128)
+                 + 500*std::min(y,48) + 128) / 256;
+}
+constexpr int trimChroma(int c, int scale) {
+    return 512 + ((int(c)-512)*scale + ((c < 512) ? -128 : 128)) / 256;
+}
+// BasicTone can magnify both blue chroma components several times.
+// Attenuate negative Cr more than positive Cb to keep blue out of cyan.
+// Use a hue gate and leave a neutral core. Along any ray through grey,
+// the corrected chroma still grows with the source chroma.
+constexpr void blueInput(int &cb, int &cr, bool wide) {
+    const int u = cb - 512, v = 512 - cr;
+    if (u <= 0 || v <= 0 || v*8 <= u || u*2 <= v) return;
+    const int blue = std::clamp((v*8-u)*128/u, 0, 256);
+    const int cyan = std::clamp((2*u-v)*384/u, 0, 256);
+    const int peak = std::max(u,v);
+    const int weight = std::min({blue, cyan, std::clamp((384-peak)*2, 0, 256)});
+    const int reduceU = wide ? 176 : 136;
+    const int reduceV = wide ? 202 : 179;
+    cb -= (std::max(0,u-5)*weight*reduceU + 32768)/65536;
+    cr += (std::max(0,v-3)*weight*reduceV + 32768)/65536;
+}
+
+inline bool prepareHybrid(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch, bool wide) {
+    if (!valid(y, uv, width, height, pitch, uvPitch)) return false;
+    for (int row = 0; row < height; ++row) {
+        auto *l = y + row*pitch;
+        for (int x = 0; x < width; ++x) l[x] = hybridY(l[x], wide);
+        if (row % 2 != 0) continue;
+        auto *line = uv + row/2*uvPitch;
+        for (int x = 0; x < width; x += 2) {
+            int cb = line[x], cr = line[x+1];
+            blueInput(cb, cr, wide);
+            const int yellow = std::clamp(512-cb-std::abs(cr-512)/2, 0, 48);
+            const int scale = (wide ? 122 : 108) - yellow/4;
+            line[x] = trimChroma(cb, scale);
+            line[x+1] = trimChroma(cr, scale);
+        }
+    }
+    return true;
+}
 inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch,
-                    bool high = false) {
+                    bool high = false, bool neutralPalette = false) {
     if (!valid(y, uv, width, height, pitch, uvPitch)) return false;
     // Account for the warmer MFNR input before GR's orange/red rendering.
     // Taper the white balance offset to zero as the colour becomes saturated.
@@ -207,8 +385,8 @@ inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch,
         auto *a = y + 2 * row * pitch;
         for (int col = 0; col < width; col+=2) {
             warmBlock(a+col, a+pitch+col, line+col, high);
-            const int cb = line[col];
-            const int cr = line[col+1];
+            int cb = line[col], cr = line[col+1];
+            if (neutralPalette) blueInput(cb, cr, false);
             // Full-size remosaic has already balanced white. Leave neutral
             // chroma centred and preserve colour through the GR look.
             if (high) {
@@ -217,6 +395,17 @@ inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch,
                 continue;
             }
             const int neutral = std::clamp(40 - std::max(std::abs(cb-512),std::abs(cr-512)), 0, 32) / 8;
+            if (neutralPalette && cb > 512 && cr < 512) {
+                const float light = float(a[col]+a[col+1]+a[pitch+col]+a[pitch+col+1])/(4*1023);
+                const float amount = paleCool(light, (cb-512)/1023.f, (cr-512)/1023.f);
+                if (amount > 0.f) {
+                    const float scale = 1.f - .64f*amount;
+                    const float offset = neutral * (1.f-amount);
+                    line[col] = int(512.5f + (cbTone(cb)-512)*scale + offset);
+                    line[col+1] = int(512.5f + (crTone(cb,cr)-512)*scale - offset);
+                    continue;
+                }
+            }
             line[col] = cbTone(cb) + neutral;
             line[col+1] = crTone(cb, cr) - neutral;
         }
@@ -228,8 +417,30 @@ inline bool prepare(uint16_t *y, uint16_t *uv, int width, int height, int pitch,
     return true;
 }
 
+// The JPEG/R base can leave too little blue in gold and cream under mixed
+// light. Match only a yellow-dominant excursion, not a general WB shift.
+// Q8, taper at dark/noisy pixels and saturated primaries, preserve luma.
+constexpr int hdrYellow(int y, int cb, int cr, bool high) {
+    int yellow = 512 - cb, red = cr - 512;
+    if (yellow <= 3 || red < -12 || red >= yellow || yellow >= 256) return 0;
+    int hue = std::clamp(yellow - red - std::max(0, red/4), 0, 24);
+    int light = std::clamp(y - 128, 0, 192);
+    int falloff = std::min({64, 256-yellow, (red+12)*4});
+    int weight = high ? 48 : 32;
+    return (hue * light * falloff * weight) / (24 * 192 * 64);
+}
+
+// Use the measured hue and chroma rather than a global temperature
+// shift. Leave neutral grey, pure blue and saturated cyan untouched.
+constexpr int teleChromaScale(int cb, int cr) {
+    const int u = cb - 512, v = 512 - cr;
+    const int hue = std::clamp(std::min(u,v)*2, 0, 24);
+    const int neutral = std::clamp(80 - std::max(u,v), 0, 48);
+    return 230 - (hue * neutral) / 10;
+}
+
 inline bool finish(uint16_t *y, uint16_t *uv, int width, int height, int pitch, int uvPitch,
-                   bool neutralPalette, bool mfnr = false) {
+                   bool neutralPalette, bool mfnr = false, bool hdr = false, bool high = false) {
     const int radius = mfnr ? 6 : 4;
     if (!valid(y, uv, width, height, pitch, uvPitch)) return false;
     // Keep a ring of source rows for vertical comparisons during in-place processing.
@@ -244,8 +455,12 @@ inline bool finish(uint16_t *y, uint16_t *uv, int width, int height, int pitch, 
                 const int u = chroma[x], v = chroma[x+1];
                 const int amount = balance(lum, u, v, neutralPalette);
                 const int bias = amberBias(lum, u, v);
-                chroma[x] = u + (512-u)*amount/256 + bias/2;
-                chroma[x+1] = v + (512-v)*amount/256 - bias;
+                const int cb = u + (512-u)*amount/256 + bias/2;
+                const int cr = v + (512-v)*amount/256 - bias;
+                const int trim = hdr && neutralPalette ? hdrYellow(lum, cb, cr, high) : 0;
+                const int scale = neutralPalette ? teleChromaScale(cb, cr) : 256;
+                chroma[x] = trimChroma(cb + ((512-cb)*trim+128)/256, scale);
+                chroma[x+1] = trimChroma(cr - (cr-512)*trim/512, scale);
             }
         }
         auto *src = rows.get() + (row % (radius+1))*width;

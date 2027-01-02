@@ -101,6 +101,7 @@ public final class ModuleSettings {
     public static final String ZOOM_EXTRA_STOPS = "zoom_extra_stops";
 
 
+    public static final String GT8_VIDEO_LOG_LUT = "gt8_video_log_lut";
     /** Normal video: keep normal filters at 4K30 / 4K60 / 1080p60 (stock falls back to 1080p30). */
     public static final String VIDEO_FILTER_HIGH_SPEC = "video_filter_high_spec";
 
@@ -308,7 +309,7 @@ public final class ModuleSettings {
      * so unknown keys still fail fast instead of silently reading as off.
      */
     public static boolean defaultValue(String key) {
-        if (LOG_CAPTURE.equals(key)) return true;
+        if (LOG_CAPTURE.equals(key) || GT8_VIDEO_LOG_LUT.equals(key)) return true;
         switch (key) {
             case VIEWFINDER_HDR:
             case GT8_MASTER_M1_ENABLE:

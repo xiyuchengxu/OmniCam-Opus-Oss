@@ -42,6 +42,16 @@ $javac = Join-Path $project 'app/build/intermediates/javac/debug/compileDebugJav
 $xposed = Join-Path $project 'app/libs/api-82.jar'
 $bridgeCp = "$javac;$out;$platform;$xposed"
 $macroCp = "$jar;$bridgeCp"
+javac --release 17 -Xlint:all -Werror -encoding UTF-8 -d $out -cp $bridgeCp (Join-Path $PSScriptRoot '../video/VideoLutPolicyTest.java') (Join-Path $PSScriptRoot '../video/ProVideoWideTest.java')
+if ($LASTEXITCODE -ne 0) { throw 'Video LUT policy test compile failed' }
+java -cp $bridgeCp local.jiege.hook.video.VideoLutPolicyTest
+if ($LASTEXITCODE -ne 0) { throw 'Video LUT policy tests failed' }
+java -cp $bridgeCp local.jiege.hook.video.ProVideoWideTest
+if ($LASTEXITCODE -ne 0) { throw 'Pro video zoom tests failed' }
+javac --release 17 -Xlint:all -Werror -encoding UTF-8 -d $out -cp $bridgeCp (Join-Path $PSScriptRoot '../gr/GrLensRangeTest.java')
+if ($LASTEXITCODE -ne 0) { throw 'GR zoom test compile failed' }
+java -cp $bridgeCp local.jiege.hook.gr.GrLensRangeTest
+if ($LASTEXITCODE -ne 0) { throw 'GR zoom test failed' }
 javac --release 17 -Xlint:all -Werror -encoding UTF-8 -d $out -cp $macroCp (Join-Path $PSScriptRoot 'Gt8MacroWindowTest.java')
 if ($LASTEXITCODE -ne 0) { throw 'Macro rule test compile failed' }
 java -cp $macroCp local.jiege.hook.unlock25mp.Gt8MacroWindowTest

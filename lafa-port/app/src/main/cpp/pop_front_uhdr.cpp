@@ -65,7 +65,7 @@ std::atomic<bool> graphInstalled{false};
 std::atomic<bool> fullLmtReady{false};
 thread_local void *fullLmtData;
 std::atomic<bool> paramsBound{false};
-thread_local bool grFullTone;
+thread_local int grOutput;
 thread_local bool grNeutral;
 thread_local int grLmtSource;
 thread_local bool grMfnrOutput;
@@ -187,9 +187,9 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
     } color{std::exchange(masterColor, amount)};
     // The full-size LMT can be called twice. Mark each job and size separately.
     const int input = setParam && (stage == 0 || stage == 1) && steps.size() == 1 && steps.front() == "lmt"
-            ? grTeleFlags(data) & (kGrMfnr | kGrHigh) : 0;
+            ? grLensFlags(data) & (kGrMfnr | kGrHigh | kGrHybrid | kGrWide) : 0;
     bool prepare = false;
-    if (input) {
+    if (input && input != kGrWide) {
         const char *key = stage == 0 ? "omnicam_gr_full_lmt" : "omnicam_gr_small_lmt";
         if (void *params = requestParams(data)) {
             try {
@@ -202,8 +202,10 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
     }
     struct FrameScope {
         int old;
-        ~FrameScope() { grLmtSource = old; }
-    } frame{std::exchange(grLmtSource, prepare ? input : 0)};
+        bool oldNeutral;
+        ~FrameScope() { grLmtSource = old; grNeutral = oldNeutral; }
+    } frame{std::exchange(grLmtSource, prepare ? input : 0),
+            std::exchange(grNeutral, prepare && grNeutralPalette(requestParams(data)))};
     // The GR graph runs LMT twice and once more on a small quick-view
     // buffer. Only the final full-size vignette pass runs once per image.
     const int tele = stage == 0 && steps.size() == 1 && steps.front() == "vig" ? grTeleFlags(data) : 0;
@@ -234,9 +236,10 @@ int basicToneProcess(void *tone, void *data, int stage, const std::vector<std::s
         }
         gr_texture::Scope shot(identity, orientation, zoom);
         struct Restore {
-            bool old, oldNeutral, oldMfnr;
-            ~Restore() { grFullTone = old; grNeutral = oldNeutral; grMfnrOutput = oldMfnr; }
-        } restore{std::exchange(grFullTone, true),
+            int old;
+            bool oldNeutral, oldMfnr;
+            ~Restore() { grOutput = old; grNeutral = oldNeutral; grMfnrOutput = oldMfnr; }
+        } restore{std::exchange(grOutput, tele),
                   std::exchange(grNeutral, grNeutralPalette(params)),
                   std::exchange(grMfnrOutput, sixFrames)};
         return originalBasicToneProcess(tone, data, stage, steps, flags);
@@ -466,14 +469,15 @@ int masterTeleWidth(void *data, bool hdr) {
 
 // The camera may defer a job until another lens is already taking pictures.
 // Read this job's immutable APS parameters. Never use the last shutter's lens.
-int grTeleFlags(void *data) {
+int grLensFlags(void *data) {
     if (!data || !grParamsReady()) return 0;
     const auto *a = static_cast<const unsigned char *>(data);
     int32_t mode, logical, physical;
     std::memcpy(&mode, a + 0x18, 4);
     std::memcpy(&logical, a + 0x20, 4);
     std::memcpy(&physical, a + 0x24, 4);
-    if (!gr_tele::frame(mode, logical, physical)) return 0;
+    const bool wide = gr_tele::wideFrame(mode, logical, physical);
+    if (!wide && !gr_tele::frame(mode, logical, physical)) return 0;
     auto *params = requestParams(data);
     if (!params) return 0;
     try {
@@ -481,15 +485,19 @@ int grTeleFlags(void *data) {
         const auto id = getParam(params, "logic_camera_id");
         const auto name = getParam(params, "case_algo_name");
         const auto hdr = getParam(params, "ultra_hdr_enable");
-        if (raw != "none" || id != "4") return 0;
-        return 1 | (hdr == "1" ? 2 : 0) | (name == "ALGO_HYBRIDRAW_NIGHT" ? 4 : 0) |
+        if (raw != "none" || id != (wide ? "3" : "4")) return 0;
+        const int common = (hdr == "1" ? kGrHdr : 0) |
+                           (name == "ALGO_HYBRIDRAW_NIGHT" ? kGrNight : 0);
+        const bool hybrid = name == "ALGO_HYBRIDRAW_MASTER_MODE" || name == "ALGO_HYBRIDRAW_NIGHT";
+        if (wide) return kGrWide | common | (hybrid ? kGrHybrid : 0);
+        return kGrTele | common | (hybrid ? kGrHybrid : 0) |
                (name == "ALGO_OFFLINE_MFNR" ? kGrMfnr : 0) |
                (name == "ALGO_HR_REAR_50M" ? kGrHigh : 0);
     } catch (...) {
         return 0;
     }
 }
-bool grFullToneActive() { return grFullTone; }
+int grOutputFlags() { return grOutput; }
 bool grNeutralActive() { return grNeutral; }
 int grLmtInput() { return grLmtSource; }
 bool grMfnrOutputActive() { return grMfnrOutput; }

@@ -6,6 +6,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import local.jiege.hook.common.Log;
+import local.jiege.hook.gr.GrZoom;
 
 /**
  * 哈苏超清（highPixel / 200M）里的「合法档位 + 关裁切」（第七十八轮，Zeku 拍板）。
@@ -42,6 +43,8 @@ public final class Wide21HiRes {
     private static final String TAG = "Wide21HiRes";
     /** OPLUS 私有的「别做 zoom crop」请求键（第七十二轮验证过，成片与 GCam 21mm 对齐）。 */
     private static final String DISABLE_ZOOM_CROP = "org.quic.camera2.ref.cropsize.DisableZoomCrop";
+    private static final String GR_PREVIOUS_CROP = "gt8.gr.previousCrop";
+    private static final Object UNSET = new Object();
     /** 1x 关裁切后的等效焦距。 */
     private static final int FOCAL_WIDE = 21;
     /** 3x 关裁切后的等效焦距（长焦满幅 65mm）。 */
@@ -120,6 +123,24 @@ public final class Wide21HiRes {
             "android.hardware.camera2.CaptureRequest$Builder", null);
         XposedBridge.hookAllMethods(builder, "build", new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
+                int grCrop = GrZoom.cropPolicy();
+                if (grCrop >= 0) {
+                    CaptureRequest.Key<Integer> key = disableCropKey();
+                    if (key == null) return;
+                    try {
+                        CaptureRequest.Builder request = (CaptureRequest.Builder) param.thisObject;
+                        Float zoom = request.get(CaptureRequest.CONTROL_ZOOM_RATIO);
+                        int desired = grCrop == 1 && zoom != null && zoom <= 1.01f ? 1 : 0;
+                        Integer previous = request.get(key);
+                        if (previous == null || previous != desired) {
+                            request.set(key, desired);
+                            param.setObjectExtra(GR_PREVIOUS_CROP, previous == null ? UNSET : previous);
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                        // The active device does not declare this vendor tag.
+                    }
+                    return;
+                }
                 if (!armed()) return;
                 if (Wide21Stop.masterCropArmed()) {
                     applyMasterCrop(param.thisObject);
@@ -187,6 +208,16 @@ public final class Wide21HiRes {
                     XposedHelpers.callMethod(param.thisObject, "set", key, 1);
                 } catch (Throwable error) {
                     Log.e(TAG, "request tag", error);
+                }
+            }
+
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                // build() snapshots the metadata. Restore the caller's builder immediately so
+                // a subsequent RAW request or a mode change cannot inherit GR's crop policy.
+                Object previous = param.getObjectExtra(GR_PREVIOUS_CROP);
+                if (previous != null) {
+                    CaptureRequest.Builder request = (CaptureRequest.Builder) param.thisObject;
+                    request.set(disableCropKey(), previous == UNSET ? null : (Integer) previous);
                 }
             }
         });

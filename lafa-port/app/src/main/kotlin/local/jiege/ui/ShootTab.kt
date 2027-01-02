@@ -279,6 +279,14 @@ private fun LazyListScope.shootItems(
     }
     item(key = "video") {
         UiGroup(title = "视频") {
+            if (LafaSupport.isLafa) {
+                SettingSwitch(
+                    store = store,
+                    key = ModuleSettings.GT8_VIDEO_LOG_LUT,
+                    title = "专业视频 LOG 自定义 LUT（实验）",
+                    summary = "重开相机，在专业视频的 Log 模式点 LUT → ⋮ 导入 33 或 65 阶 .cube。16:9 的 1080p、4K 最高 60 帧支持直出 8 位 Rec.709。保留 10 位 Log 请关闭「录制效果直出」。",
+                )
+            }
             SettingSwitch(
                 store = store,
                 key = ModuleSettings.VIDEO_FILTER_HIGH_SPEC,

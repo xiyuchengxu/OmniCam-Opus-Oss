@@ -112,7 +112,7 @@ constexpr int grTone(float y, bool night, bool high = false) {
     const float x = y / 4095.0f;
     const int value = tone(y, grLift(night) / (night ? 1.f : 1.f + 1.65f*x + 5.f*x*x));
     // Reserve headroom before the GR look and the gain-map pass.
-    return high && !night ? (value * 79 + 50) / 100 : value;
+    return high && !night ? (value * 94 + 50) / 100 : value;
 }
 
 // The tele preview stream has already been tone mapped. Resample the GR
@@ -155,13 +155,19 @@ constexpr void neutralPreview(float &r, float &g, float &b) {
     b += amount*(y-b);
 }
 
-template<int N> constexpr void lookPreview(float *rgb, bool xpan, bool neutralPalette) {
+template<int N> constexpr void lookPreview(float *rgb, bool xpan, bool neutralPalette, bool wide = false) {
     static_assert(N >= 2);
     for (int stride = 3; stride <= N*N*3; stride *= N) {
-        const float scale = previewScale(xpan, stride == 3 ? 0 : stride == 3*N ? 1 : 2);
+        const float scale = wide ? .54f : previewScale(xpan, stride == 3 ? 0 : stride == 3*N ? 1 : 2);
         for (int block = 0; block < N*N*N*3; block += N*stride) {
             for (int i = N - 1; i > 0; --i) {
+                // Lift darker GR inputs before the steep film toe. The lookup
+                // remains below i so the in-place pass never samples edited nodes.
                 float x = scale * i;
+                if (!xpan && neutralPalette) {
+                    const float dark = 1.f - float(i)/(N-1);
+                    x += (wide ? .31f : .29f) * i * dark * dark;
+                }
                 int lo = static_cast<int>(x);
                 float f = x - lo;
                 const float *a = rgb + block + lo*stride;
@@ -171,7 +177,7 @@ template<int N> constexpr void lookPreview(float *rgb, bool xpan, bool neutralPa
             }
         }
     }
-    if (!xpan) {
+    if (!xpan && !wide) {
         for (int i = 0; i < N*N*N*3; i += 3) {
             balancePreview(rgb[i], rgb[i+1], rgb[i+2]);
             if (neutralPalette) neutralPreview(rgb[i], rgb[i+1], rgb[i+2]);

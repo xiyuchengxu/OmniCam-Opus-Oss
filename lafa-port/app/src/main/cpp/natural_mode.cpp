@@ -593,12 +593,25 @@ Java_local_jiege_hook_gr_GrZoom_nativePreview(JNIEnv *env, jclass, jfloatArray c
     if (!rgb) return;
     master_sdr::lookPreview<64>(rgb, xpan == JNI_TRUE, neutral == JNI_TRUE);
     if (!xpan) gr_tele::prepareLook<64>(rgb, neutral == JNI_TRUE);
+    if (!xpan && neutral) gr_tele::trimPreview<64>(rgb, false);
     env->ReleaseFloatArrayElements(cube, rgb, 0);
     if (!xpan) {
         static std::atomic<unsigned> logged{0};
         if (logged.fetch_add(1, std::memory_order_relaxed) < 8)
             __android_log_print(ANDROID_LOG_INFO, kTag, "gr tele neutral preview=%d", int(neutral));
     }
+}
+
+// The ultra-wide preview is already display referred. Reduce LUT input
+// symmetrically, without the tele sensor's separate colour corrections.
+extern "C" JNIEXPORT void JNICALL
+Java_local_jiege_hook_gr_GrZoom_nativeWidePreview(JNIEnv *env, jclass, jfloatArray cube, jboolean neutral) {
+    if (!cube || env->GetArrayLength(cube) != 64*64*64*3) return;
+    auto *rgb = env->GetFloatArrayElements(cube, nullptr);
+    if (!rgb) return;
+    master_sdr::lookPreview<64>(rgb, false, neutral == JNI_TRUE, true);
+    if (neutral) gr_tele::trimPreview<64>(rgb, true);
+    env->ReleaseFloatArrayElements(cube, rgb, 0);
 }
 
 inline bool isMasterMaxHdrActive() {
@@ -1174,7 +1187,7 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
     const int32_t metaCapMode =
         algoData ? *reinterpret_cast<const int32_t *>(static_cast<const char *>(algoData) + 0x18) : -1;
     // The vendor JPEG/R pass also adjusts the base image.
-    int grRequest = metaCapMode == kApsGrCaptureMode ? grTeleFlags(algoData) : 0;
+    int grRequest = metaCapMode == kApsGrCaptureMode ? grLensFlags(algoData) : 0;
     if (grRequest && ret == 0 && meta && index >= 0 && index < 16 && xpanGetApsMetadata) {
         void *src = nullptr;
         std::memcpy(&src, static_cast<const char *>(algoData) + 0xff8 + sizeof(src) * index, sizeof(src));
@@ -1183,25 +1196,30 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
         if (src && xpanGetApsMetadata(src, ACAMERA_LENS_FOCAL_LENGTH, &val, &count) == 0 && count == 1 && val) {
             float lens;
             std::memcpy(&lens, val, sizeof lens);
-            if (!(lens > 15.2f && lens < 15.6f)) grRequest = 0;
+            if ((grRequest & kGrWide) ? !(lens > 2.2f && lens < 2.4f)
+                                       : !(lens > 15.2f && lens < 15.6f)) grRequest = 0;
         }
     }
-    const bool grTele = grRequest != 0;
-    if (ret == 0 && meta && (grTele || masterMaxRequest(algoData))) {
+    const bool grWide = (grRequest & kGrWide) != 0;
+    const bool grTele = grRequest != 0 && !grWide;
+    // Ultra-wide and tele share the GR tone curve. Only tele needs extra
+    // white balance correction, and neither should enter Master processing.
+    const bool grExtra = grRequest != 0;
+    if (ret == 0 && meta && (grExtra || masterMaxRequest(algoData))) {
         int32_t *gammaY = reinterpret_cast<int32_t *>(static_cast<char *>(meta) + 0xa170);
         int32_t orig[257];
         std::memcpy(orig, gammaY, sizeof(orig));
         float drcGain;
         std::memcpy(&drcGain, static_cast<const char *>(meta) + 0x90, sizeof(drcGain));
-        const bool hdr = grTele ? (grRequest & 2) != 0 : gMasterGainMapRequested.load();
-        const bool night = (grRequest & 4) != 0;
+        const bool hdr = grExtra ? (grRequest & kGrHdr) != 0 : gMasterGainMapRequested.load();
+        const bool night = (grRequest & kGrNight) != 0;
         const bool grHigh = (grRequest & kGrHigh) != 0;
         float day = 0.f, focalMm = 0.f;
         uint8_t awb = 0;
         int32_t sensitivity = 0;
         int64_t exposure = 0;
         uint8_t ae = 0;
-        if (!grTele && xpanGetApsMetadata && index >= 0 && index < 16) {
+        if (!grExtra && xpanGetApsMetadata && index >= 0 && index < 16) {
             void *src = nullptr;
             std::memcpy(&src, static_cast<const char *>(algoData) + 0xff8, sizeof(src));
             auto get = [src](int key, auto &dest) {
@@ -1217,12 +1235,12 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
             get(ACAMERA_LENS_FOCAL_LENGTH, focalMm);
             day = master_sdr::daylight(sensitivity, exposure, ae, focalMm);
         }
-        const int teleWidth = !grTele && ae == ACAMERA_CONTROL_AE_MODE_ON && sensitivity > 0 && exposure > 0 &&
+        const int teleWidth = !grExtra && ae == ACAMERA_CONTROL_AE_MODE_ON && sensitivity > 0 && exposure > 0 &&
                 master_sdr::teleLens(focalMm) ? masterTeleWidth(algoData, hdr) : 0;
         const bool teleAuto = teleWidth != 0;
         if (index == 0 && teleAuto)
             markMasterColor(algoData, master_color::strength(teleWidth, hdr, awb == ACAMERA_CONTROL_AWB_MODE_AUTO, day));
-        const float gain = grTele ? master_sdr::grLift(night) : master_sdr::baseGain(drcGain, hdr, teleAuto);
+        const float gain = grExtra ? master_sdr::grLift(night) : master_sdr::baseGain(drcGain, hdr, teleAuto);
         // Full-size GR receives the remosaic backend's calibrated as-shot
         // gains. Binned GR's additional cooling causes a blue cast here.
         if ((grTele && !grHigh) || (teleAuto && hdr && awb == ACAMERA_CONTROL_AWB_MODE_AUTO)) {
@@ -1230,17 +1248,17 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
             auto *channels = static_cast<char *>(meta) + 0x74;
             std::memcpy(wb, channels, sizeof wb);
             if (wb[0] > 1.f && wb[0] < 4.f && wb[1] > 1.f && wb[1] < 4.f) {
-                wb[0] *= grTele ? 0.947f : 1.f - .022f * (1.f - day);
-                wb[1] *= grTele ? 1.055f : 1.f + .022f * (1.f - day);
+                wb[0] *= grTele ? 0.983f : 1.f - .022f * (1.f - day);
+                wb[1] *= grTele ? 1.017f : 1.f + .022f * (1.f - day);
                 std::memcpy(channels, wb, sizeof wb);
             }
         }
-        if (hdr && !grHigh) {
+        if (hdr && !grHigh && !grWide) {
             float matrix[9];
             auto *ccm = static_cast<char *>(meta) + 0x13c;
             std::memcpy(matrix, ccm, sizeof(matrix));
             if (master_sdr::softenChroma(matrix)) {
-                if (!grTele && awb == ACAMERA_CONTROL_AWB_MODE_AUTO && day > 0.f) {
+                if (!grExtra && awb == ACAMERA_CONTROL_AWB_MODE_AUTO && day > 0.f) {
                     for (int k = 0; k < 3; ++k) {
                         matrix[k] *= 1.f - .011f * day;
                         matrix[k+6] *= 1.f + .016f * day;
@@ -1263,7 +1281,7 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
             const int j = std::min(static_cast<int>(u), 255);
             const float y = orig[j] + (orig[j + 1] - orig[j]) * (u - j);
             // GR has a different BasicTone pass. The MAX shoulder crushes midtones here.
-            gammaY[i] = grTele ? master_sdr::grTone(y, night, grHigh)
+            gammaY[i] = grExtra ? master_sdr::grTone(y, night, grHigh)
                                : master_sdr::tele200Tone(master_sdr::maxTone(y, gain, hdr, day, focalMm),
                                                          teleWidth, hdr, day);
         }
@@ -1276,7 +1294,7 @@ int hookedHybridRawGetMetaV3(void *algoData, int index, void *meta) {
         if (index == 0 && masterGammaLogged.fetch_add(1, std::memory_order_relaxed) < 12) {
             char line[180];
             std::snprintf(line, sizeof(line), "%s %s camx=%d drc=%.3f lift=%.3f day=%.3f iso=%d ms=%.3f ae=%u awb=%u tele=%d",
-                          grTele ? "gr-tele" : "master-jpgmax", hdr ? "HDR" : "SDR", supplied, drcGain, gain,
+                          grWide ? "gr-wide" : grTele ? "gr-tele" : "master-jpgmax", hdr ? "HDR" : "SDR", supplied, drcGain, gain,
                           day, sensitivity, exposure / 1e6, unsigned(ae), unsigned(awb), teleWidth);
             hookProbe(line);
         }
@@ -1754,10 +1772,15 @@ static bool processTeleBuffer(const void *output, int lmtInput, int masterAmount
     auto *lum = reinterpret_cast<uint16_t *>(y);
     auto *chroma = reinterpret_cast<uint16_t *>(uv);
     if (masterAmount) return master_color::apply(lum, chroma, geo.width, geo.height, geo.stride/2, masterAmount);
+    if (lmtInput & kGrHybrid) {
+        return grNeutralActive() && gr_tele::prepareHybrid(lum, chroma, geo.width, geo.height,
+                geo.stride/2, strideUV/2, (lmtInput & kGrWide) != 0);
+    }
     if (lmtInput) return gr_tele::prepare(lum, chroma, geo.width, geo.height, geo.stride/2, strideUV/2,
-                                           lmtInput == kGrHigh);
+                                           lmtInput == kGrHigh, grNeutralActive());
     if (!gr_tele::finish(lum, chroma, geo.width, geo.height, geo.stride/2, strideUV/2,
-                         grNeutralActive(), grMfnrOutputActive())) return false;
+                         grNeutralActive(), grMfnrOutputActive(),
+                         (grOutputFlags() & kGrHdr) != 0, (grOutputFlags() & kGrHigh) != 0)) return false;
     if (grMfnrOutputActive()) gr_texture::apply(lum, geo.width, geo.height, geo.stride/2);
     return true;
 }
@@ -1777,13 +1800,14 @@ struct XpanBasicToneProbe {
                 const bool applied = processTeleBuffer(output, 0, masterAmount);
                 hookProbe(applied ? "master-200 tone+chroma applied" : "master-200 tone+chroma skipped");
             }
-            if (result == 0 && Backend == 0 && grFullToneActive()) {
+            if (result == 0 && Backend == 0 && grOutputFlags() != 0) {
                 const bool applied = processTeleBuffer(output, 0);
                 static std::atomic<unsigned> logged{0};
                 if (logged.fetch_add(1, std::memory_order_relaxed) < 6) {
                     hookProbe(applied ? "gr detail applied" : "gr detail skipped");
-                    __android_log_print(ANDROID_LOG_INFO, kTag, "gr tele neutral capture=%d applied=%d mfnr6=%d",
-                                        int(grNeutralActive()), int(applied), int(grMfnrOutputActive()));
+                    __android_log_print(ANDROID_LOG_INFO, kTag, "gr tele neutral capture=%d applied=%d mfnr6=%d hdr=%d full=%d",
+                                        int(grNeutralActive()), int(applied), int(grMfnrOutputActive()),
+                                        !!(grOutputFlags() & kGrHdr), !!(grOutputFlags() & kGrHigh));
                 }
             }
             return result;

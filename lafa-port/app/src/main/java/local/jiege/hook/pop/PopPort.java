@@ -24,13 +24,12 @@ public final class PopPort {
     }
 
     /**
-     * POP shutter geometry (marker files/jiege/pop_shutter_geometry, default off): keep the
-     * shutter's ring and disc rectangles centred when the shutter changes size between modes.
-     * The class checks the marker and every Shutter.* symbol itself; a miss disables only this fix.
+     * The GT8 POP branch already checked the POP setting. Its retro shutter is larger than the
+     * GR one, so always centre the cached rectangles when every Shutter.* symbol matches.
      */
     public static void installShutterGeometry(ClassLoader classLoader) {
         try {
-            PopShutterGeometry.install(classLoader);
+            PopShutterGeometry.install(classLoader, true);
         } catch (Throwable error) {
             Log.e(TAG, "POP shutter geometry fix unavailable", error);
         }
@@ -52,7 +51,7 @@ public final class PopPort {
             }
         }
         try {
-            PopShutterGeometry.install(classLoader);
+            PopShutterGeometry.install(classLoader, false);
         } catch (Throwable error) {
             Log.e(TAG, "POP shutter geometry fix unavailable", error);
         }
